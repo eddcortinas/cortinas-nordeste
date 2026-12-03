@@ -35,6 +35,17 @@ const PRECOS = {
   "Persiana horizontal":         { preco: 230.54, prazo: 5 },
 };
 
+/* Bandô opcional, como a guia da rolô, mas em todas as cortinas e persianas (grupos abaixo;
+   não entra no toldo nem nos itens de valor fixo). Preço por metro linear contando só a
+   largura da peça: largura x preço do metro, por peça. Um tipo por item.
+   Valores = os da EDD (64,55 / 108,36 / 154,55) - 5%, como a tabela da Cortinas Nordeste. */
+const BANDOS = [
+  { id: "pvc",     nome: "PVC",     texto: "bandô PVC",     preco: 61.32 },
+  { id: "boleado", nome: "Boleado", texto: "bandô boleado", preco: 102.94 },
+  { id: "box",     nome: "Box",     texto: "bandô box",     preco: 146.82 },
+];
+const GRUPOS_COM_BANDO = ["Cortinas", "Persianas"];
+
 // Considerações gerais padrão (as mesmas da EDD, confirmadas pela loja)
 
 const CONSIDERACOES_PADRAO = [
@@ -206,6 +217,9 @@ function adicionaisDe(m, dados) {
   const ids = String(dados.adicionais || "").split(",").filter(Boolean);
   return ((m && m.tabela && m.tabela.adicionais) || []).filter((a) => ids.includes(a.id));
 }
+// Bandô do item: só nos modelos de cortina e persiana; null se não tiver
+const temBando = (m) => !!(m && !m.fixo && GRUPOS_COM_BANDO.includes(m.grupo));
+const bandoDe = (m, dados) => (temBando(m) && BANDOS.find((b) => b.id === dados.bando)) || null;
 // Franzimento da cortina de tecido: o escolhido no item (linhos: 2,00 a 4,00) ou o padrão da linha
 // (3,00 nos linhos, 2,50 no Acortinado BK). Guardado como texto "3,30".
 function franzimentoUsado(m, dados) {
@@ -305,13 +319,17 @@ function calcularItem(dados) {
   const cobrada = minimo ? areaMinima : real;
   // Guia opcional (rolô): (altura x 2 + largura) x valor do metro da guia, por peça
   const valorGuia = m.guia && dados.guia ? (altura * 2 + largura) * m.guia : 0;
-  const total = cobrada * preco * qtd + (m.acessorios || 0) * qtd + valorGuia * qtd + fixosPeca * qtd;
+  // Bandô opcional (cortinas e persianas): largura x valor do metro do bandô, por peça
+  const bando = bandoDe(m, dados);
+  const valorBando = bando ? largura * bando.preco : 0;
+  const total = cobrada * preco * qtd + (m.acessorios || 0) * qtd + valorGuia * qtd + valorBando * qtd + fixosPeca * qtd;
 
   const partes = [`${numero.format(cobrada)} ${un} x ${reais.format(preco)}`];
   if (pct && !manual) partes.push(`(${reais.format(tabelado)} + ${adicionais.filter((a) => a.pct).map((a) => `${a.pct}% ${a.pdf.toLowerCase()}`).join(" + ")})`);
   adicionais.filter((a) => a.valor).forEach((a) => partes.push(`+ ${a.pdf.toLowerCase()} ${reais.format(a.valor)}`));
   if (m.acessorios) partes.push(`+ ${m.acessoriosNome || "acessórios"} ${reais.format(m.acessorios)}`);
   if (valorGuia) partes.push(`+ guia ${reais.format(valorGuia)}`);
+  if (valorBando) partes.push(`+ ${bando.texto} ${reais.format(valorBando)} (${numero.format(largura)} m x ${reais.format(bando.preco)})`);
   if (qtd > 1) partes.push(`x ${qtd} peças`);
   if (extra) partes.push(`(${extra})`);
   if (minimo) partes.push(`- área mínima (real ${numero.format(real)} ${un})`);
@@ -413,7 +431,27 @@ function adicionarItem(dados = {}) {
   caixaAdic.addEventListener("change", () => {
     campoAdic.value = [...caixaAdic.querySelectorAll("input:checked")].map((c) => c.value).join(",");
   });
-  // Campos conforme o modelo: guia só na rolô; item de valor fixo (avulso) não tem medidas
+  // Bandô: um botão para cada tipo; marcar um desmarca os outros (fica guardado no campo "bando")
+  const caixaBando = el.querySelector(".item__bando");
+  const campoBando = el.querySelector('[data-campo="bando"]');
+  caixaBando.append(...BANDOS.map((b) => {
+    const l = document.createElement("label");
+    l.className = "item__adicional";
+    const c = document.createElement("input");
+    c.type = "checkbox";
+    c.value = b.id;
+    l.append(c, ` ${b.nome} (+ ${reais.format(b.preco)}/m)`);
+    return l;
+  }));
+  const marcarBando = (id) => {
+    const escolhido = BANDOS.some((b) => b.id === id) ? id : "";
+    caixaBando.querySelectorAll("input").forEach((c) => { c.checked = c.value === escolhido; });
+    campoBando.value = escolhido;
+  };
+  marcarBando(campoBando.value);
+  caixaBando.addEventListener("change", (e) => marcarBando(e.target.checked ? e.target.value : ""));
+  // Campos conforme o modelo: guia só na rolô; bandô nas cortinas e persianas;
+  // item de valor fixo (avulso) não tem medidas
   const caixaGuia = el.querySelector(".item__guia");
   const medidas = el.querySelectorAll(".item__medida");
   const rotuloDesc = el.querySelector(".item__desc-rotulo");
@@ -421,6 +459,8 @@ function adicionarItem(dados = {}) {
     const m = MODELOS[sel.value];
     caixaGuia.hidden = !(m && m.guia);
     if (caixaGuia.hidden) caixaGuia.querySelector("input").checked = false;
+    caixaBando.hidden = !temBando(m);
+    if (caixaBando.hidden) marcarBando("");
     const avulso = !!(m && m.fixo);
     medidas.forEach((l) => { l.hidden = avulso; });
     rotuloDesc.textContent = avulso ? "Nome / descrição do item (aparece no PDF)" : "Descrição (tecido, cor, comando, instalação...)";
@@ -430,7 +470,7 @@ function adicionarItem(dados = {}) {
   // Quadro "Tecido e acabamento": some quando o modelo não tem nada para escolher ali
   const painelTecido = el.querySelector(".item__tecido");
   const ajustarPainelTecido = () => {
-    painelTecido.hidden = [".item__categoria", ".item__variante", ".item__franzimento", ".item__cor", ".item__cor-blackout", ".item__adicionais", ".item__guia"]
+    painelTecido.hidden = [".item__categoria", ".item__variante", ".item__franzimento", ".item__cor", ".item__cor-blackout", ".item__adicionais", ".item__guia", ".item__bando"]
       .every((s) => el.querySelector(s).hidden);
   };
   selCat.addEventListener("change", ajustarPainelTecido);
@@ -639,8 +679,11 @@ function carregarRascunho() {
 function limparFormulario() {
   form.reset();
   form.idServidor.value = "";
+  form.clienteSalvo.value = "";
+  form.numeroSalvo.value = "";
   form.previsaoAuto.value = "1";
   form.pagamentoAuto.value = "1";
+  form.recibos.value = "";
 }
 function novoOrcamento() {
   limparFormulario();
@@ -733,6 +776,7 @@ function fecharAtual() {
   const temAlgo = !!form.cliente.value.trim() || t.total > 0;
   let envio = Promise.resolve();
   if (temAlgo) {
+    separarSeTrocouCliente();
     const dados = dadosAtuais();
     envio = api("POST", "/orcamentos", { id: form.idServidor.value, dados, resumo: resumoPara(dados, t.total) }).catch(() => null);
   }
@@ -753,11 +797,12 @@ async function numerarNovo({ envio }) {
   await envio;
   await sugerirNumero();
 }
-// "Novo orçamento": no topo da página e no fim do formulário
+// "Novo orçamento": no topo da página (em qualquer tela) e no fim do formulário
 ["#novo", "#novo-topo"].forEach((s) => document.querySelector(s).addEventListener("click", () => {
   if (!confirm("Começar um orçamento novo? O atual é salvo e sai da tela.")) return;
   const fechado = fecharAtual();
   novoOrcamento();
+  mostrarTela("orcamento", { rolar: false });
   window.scrollTo({ top: 0 });
   numerarNovo(fechado);
 }));
@@ -889,7 +934,8 @@ async function gerarPDF() {
     const titulo = m.fixo && dados.descricao ? "" : m.nome.toUpperCase();
     // Tecido logo abaixo do modelo ("Coleção Screen 3% - tubo R38 - cor 701") e os adicionais
     const adicionais = adicionaisDe(m, dados).map((a) => a.pdf).join(", ");
-    const desc = [titulo, textoTecido(m, dados), adicionais, m.guia && dados.guia && "Com guia", dados.descricao, !ocultarMedidas && r.medida].filter(Boolean).join("\n");
+    const bando = bandoDe(m, dados);
+    const desc = [titulo, textoTecido(m, dados), adicionais, m.guia && dados.guia && "Com guia", bando && `Com ${bando.texto}`, dados.descricao, !ocultarMedidas && r.medida].filter(Boolean).join("\n");
     // Preço já com o ajuste interno embutido
     return [txt(dados.ambiente || "-"), txt(desc), String(r.qtd || 1), txt(reais.format(totalAjustado))];
   });
@@ -1011,7 +1057,8 @@ form.addEventListener("submit", async (e) => {
   // porque o servidor pode trocar o número e o PDF precisa sair com o número que ficou salvo.
   const salvo = await salvarNoServidor({ silencioso: true });
   await gerarPDF();
-  if (salvo) aviso(`PDF baixado e ${form.tipo.value.toLowerCase()} nº ${form.numero.value} salvo em "Meus orçamentos".`);
+  if (salvo) aviso(`PDF baixado e ${form.tipo.value.toLowerCase()} nº ${form.numero.value} salvo em "Meus orçamentos".` +
+    (ultimoSeparado ? ` Como o cliente mudou, ele foi salvo como novo; o de ${ultimoSeparado} continua salvo.` : ""));
   else aviso("PDF baixado, mas não foi possível salvar no servidor (sem conexão?). Clique em \"Salvar\" quando a internet voltar.", "");
 });
 
@@ -1082,16 +1129,29 @@ function referenteAuto(t) {
 }
 function dadosRecibo(t = totais()) {
   const parte = form.reciboParte.value;
-  const valorAuto = t.total * PARTES_RECIBO[parte].fator;
+  // Cartão de crédito: parcelas escolhidas e a taxa da máquina delas
+  const credito = form.reciboForma.value === FORMA_CREDITO;
+  const parcelas = credito ? Math.min(TAXAS_CARTAO.length - 1, Math.max(1, Math.trunc(Number(form.reciboParcelas.value)) || 1)) : 0;
+  const numeroRec = form.reciboNumero.value.trim() || numeroReciboAuto();
+  const data = form.reciboData.value || hoje();
+  // Já recebido neste documento (sem contar este mesmo recibo, se ele for baixado de novo)
+  const recebidoAntes = somaRecibos(recibosDaTela().filter((x) => !mesmoRecibo(x, { numero: numeroRec, parte, data })));
+  // Restante: o que falta depois dos recibos já guardados; sem nenhum guardado, metade do total
+  const valorAuto = parte === "restante" && recebidoAntes > 0
+    ? Math.max(0, centavos(t.total - recebidoAntes))
+    : t.total * PARTES_RECIBO[parte].fator;
   return {
     parte,
     valor: lerNumero(form.reciboValor.value) || valorAuto,
     valorAuto,
-    numero: form.reciboNumero.value.trim() || numeroReciboAuto(),
-    data: form.reciboData.value || hoje(),
+    numero: numeroRec,
+    data,
     forma: form.reciboForma.value,
+    parcelas,
+    taxa: credito ? TAXAS_CARTAO[parcelas] : 0,
     referente: form.reciboRef.value.trim() || referenteAuto(t),
     total: t.total,
+    recebidoAntes,
   };
 }
 // Mostra nos campos vazios o que vai sair no recibo
@@ -1101,13 +1161,148 @@ function atualizarRecibo(t) {
   form.reciboNumero.placeholder = numeroReciboAuto() || "Opcional";
   const ref = referenteAuto(t);
   form.reciboRef.placeholder = ref || "Ex.: serviço de manutenção de cortinas";
+  const falta = centavos(r.total - r.recebidoAntes - r.valor);
   document.querySelector("#dica-recibo").textContent = r.valor
     ? `Vai sair: ${reais.format(r.valor)} (${valorPorExtenso(r.valor)}).` +
-      (r.parte === "entrada" && r.total > r.valor ? ` Fica faltando ${reais.format(r.total - r.valor)}.` : "") +
+      (r.parte !== "total" && falta > 0 ? ` Fica faltando ${reais.format(falta)}.` : "") +
       (ref && !form.reciboRef.value.trim() ? " O \"referente a\" sai com os itens do orçamento; escreva outro texto se quiser." : "")
-    : "Sem itens? Escreva o valor e o \"referente a\" (ex.: serviço de manutenção) e baixe o recibo.";
+    : r.recebidoAntes && r.total && r.recebidoAntes >= r.total - 0.005
+      ? "Este documento já está pago por completo (veja os recibos guardados acima)."
+      : "Sem itens? Escreva o valor e o \"referente a\" (ex.: serviço de manutenção) e baixe o recibo.";
+  // Cartão de crédito: escolhe as parcelas e vê quanto a máquina desconta (só no Financeiro; o recibo sai cheio)
+  document.querySelector("#recibo-cartao").hidden = !r.parcelas;
+  const tx = taxaDoRecibo(r);
+  document.querySelector("#dica-taxa").textContent = !r.parcelas ? ""
+    : r.valor
+      ? `Taxa da máquina em ${r.parcelas}x: ${reais.format(tx.desconto)} (${textoTaxa(tx.taxa)}). Entra no caixa ${reais.format(tx.liquido)}. ` +
+        `O recibo do cliente sai com ${reais.format(r.valor)}.`
+      : `Taxa da máquina em ${r.parcelas}x: ${textoTaxa(tx.taxa)}. O recibo do cliente sai com o valor cheio.`;
+  desenharRecibos(t);
 }
 
+/* ---------- Recibos guardados no documento ----------
+   Cada "Baixar recibo" (com "Guardar no documento" marcado) fica registrado no próprio orçamento
+   ou pedido, no campo oculto "recibos", e o documento é salvo no servidor. Daqui saem o
+   "recebido / falta" do pedido e a aba Financeiro do painel (js/financeiro.js).
+   Baixar de novo o mesmo recibo (mesmo nº, mesma parte e mesma data) atualiza o registro, não duplica. */
+const NOME_PARTE = { total: "Valor total", entrada: "Entrada (sinal)", restante: "Restante (quitação)" };
+const centavos = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+/* ---------- Cartão de crédito: taxa da máquina ----------
+   Taxa pelo número de parcelas: TAXAS_CARTAO[3] = 6,09% em 3x. O cliente paga o valor cheio, que é o que
+   sai no recibo; a taxa só desconta no que entra no caixa (aba Financeiro e EddFinança).
+   Cada recibo guarda as parcelas e a taxa do dia em que foi feito: mudar a tabela não mexe nos antigos. */
+const TAXAS_CARTAO = [0, 3.09, 5.79, 6.09, 7.99, 8.09, 8.19, 9.49, 9.68, 10.37, 11.05];
+const FORMA_CREDITO = "Cartão de crédito";
+const textoTaxa = (taxa) => `${numero.format(taxa)}%`;
+// Taxa da máquina e quanto entra no caixa (fora do cartão de crédito: sem taxa, entra o valor todo)
+function taxaDoRecibo(r) {
+  const taxa = r.forma === FORMA_CREDITO && Number(r.taxa) > 0 && Number(r.taxa) < 100 ? Number(r.taxa) : 0;
+  const desconto = centavos((Number(r.valor) || 0) * taxa / 100);
+  return { taxa, desconto, liquido: centavos((Number(r.valor) || 0) - desconto) };
+}
+// "Cartão de crédito 3x" (as parcelas só no cartão de crédito)
+const textoForma = (r) => (r.forma === FORMA_CREDITO && r.parcelas ? `${r.forma} ${r.parcelas}x` : r.forma || "");
+// Opções do "Parcelas no cartão": 1x a 10x, cada uma com a taxa
+form.reciboParcelas.replaceChildren(...TAXAS_CARTAO.slice(1).map((taxa, i) => {
+  const o = document.createElement("option");
+  o.value = String(i + 1);
+  o.textContent = `${i + 1}x (taxa ${textoTaxa(taxa)})`;
+  return o;
+}));
+// Lista de recibos guardada nos campos de um documento ([] se não tiver)
+function lerRecibos(campos) {
+  let lista;
+  try { lista = JSON.parse((campos && campos.recibos) || "[]"); } catch (e) { return []; }
+  if (!Array.isArray(lista)) return [];
+  return lista
+    .filter((r) => r && /^\d{4}-\d{2}-\d{2}$/.test(r.data || "") && Number(r.valor) > 0)
+    .map((r) => {
+      const x = { ...r, numero: String(r.numero || ""), valor: centavos(r.valor), parte: PARTES_RECIBO[r.parte] ? r.parte : "total" };
+      // Parcelas e taxa da máquina: só no cartão de crédito
+      const parcelas = Number(r.parcelas), taxa = Number(r.taxa);
+      delete x.parcelas; delete x.taxa;
+      if (r.forma === FORMA_CREDITO && Number.isInteger(parcelas) && parcelas >= 1 && parcelas <= 24) x.parcelas = parcelas;
+      if (r.forma === FORMA_CREDITO && taxa > 0 && taxa < 100) x.taxa = taxa;
+      return x;
+    });
+}
+const recibosDaTela = () => lerRecibos({ recibos: form.recibos.value });
+const somaRecibos = (lista) => centavos(lista.reduce((t, r) => t + r.valor, 0));
+const mesmoRecibo = (a, b) => a.numero === b.numero && a.parte === b.parte && a.data === b.data;
+const idCurto = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
+function gravarRecibos(lista) {
+  lista.sort((a, b) => a.data.localeCompare(b.data) || String(a.em).localeCompare(String(b.em)));
+  form.recibos.value = lista.length ? JSON.stringify(lista) : "";
+}
+// Guarda (ou atualiza) o recibo que acabou de ser baixado ou guardado. true = atualizou um que já existia
+function registrarRecibo(r) {
+  const lista = recibosDaTela();
+  const registro = {
+    numero: r.numero, parte: r.parte, valor: centavos(r.valor), data: r.data, forma: r.forma,
+    // Cartão de crédito: parcelas e a taxa da máquina de hoje (o Financeiro desconta a taxa)
+    ...(r.parcelas ? { parcelas: r.parcelas, taxa: r.taxa } : {}),
+    referente: String(r.referente || "").slice(0, 300), cliente: form.cliente.value.trim().slice(0, 80),
+    em: new Date().toISOString(), por: usuarioAtual,
+  };
+  const igual = lista.find((x) => mesmoRecibo(x, registro));
+  if (igual) { delete igual.parcelas; delete igual.taxa; Object.assign(igual, registro); }
+  else lista.push({ id: idCurto(), ...registro });
+  gravarRecibos(lista);
+  return !!igual;
+}
+// "Recebido R$ 500,00 de R$ 1.000,00. Falta receber R$ 500,00."
+function textoSaldo(recebido, total) {
+  const falta = centavos(total - recebido);
+  if (!total) return `Recebido ${reais.format(recebido)}.`;
+  if (falta > 0.005) return `Recebido ${reais.format(recebido)} de ${reais.format(total)}. Falta receber ${reais.format(falta)}.`;
+  if (falta < -0.005) return `Recebido ${reais.format(recebido)}, ${reais.format(-falta)} a mais que o total de ${reais.format(total)}.`;
+  return `Recebido ${reais.format(recebido)}: pago por completo.`;
+}
+// Lista dos recibos guardados, em cima do bloco do recibo
+function desenharRecibos(t = totais()) {
+  const lista = recibosDaTela();
+  const caixa = document.querySelector("#recibos-registrados");
+  caixa.hidden = !lista.length;
+  if (!lista.length) return;
+  document.querySelector("#recibos-saldo").textContent = textoSaldo(somaRecibos(lista), centavos(t.total));
+  document.querySelector("#lista-recibos").replaceChildren(...lista.map((r) => {
+    const li = document.createElement("li");
+    const desc = document.createElement("span");
+    desc.className = "recibo__item";
+    const forte = document.createElement("strong");
+    forte.textContent = NOME_PARTE[r.parte];
+    const tx = taxaDoRecibo(r);
+    desc.append(forte, ` · ${dataBR(r.data)}` + (r.forma ? ` · ${textoForma(r)}` : "") +
+      (tx.desconto ? ` (taxa ${reais.format(tx.desconto)}, entra ${reais.format(tx.liquido)})` : "") + (r.numero ? ` · ${r.numero}` : ""));
+    const valor = document.createElement("span");
+    valor.className = "recibo__valor";
+    valor.textContent = reais.format(r.valor);
+    const tirar = document.createElement("button");
+    tirar.type = "button";
+    tirar.className = "recibo__tirar";
+    tirar.textContent = "Tirar";
+    tirar.setAttribute("aria-label", `Tirar o recibo de ${reais.format(r.valor)} de ${dataBR(r.data)}`);
+    tirar.addEventListener("click", () => tirarRecibo(r));
+    li.append(desc, valor, tirar);
+    return li;
+  }));
+}
+// Recibo guardado por engano: sai do documento (o PDF que já foi baixado não muda)
+async function tirarRecibo(r) {
+  if (!confirm(`Tirar o recibo de ${reais.format(r.valor)} (${NOME_PARTE[r.parte].toLowerCase()}, ${dataBR(r.data)}) deste documento? ` +
+    "Ele deixa de contar no Financeiro. O PDF que já foi baixado não muda.")) return;
+  gravarRecibos(recibosDaTela().filter((x) => !(x.id === r.id && mesmoRecibo(x, r))));
+  atualizar();
+  if (!form.idServidor.value) return aviso("Recibo tirado. Clique em \"Salvar\" para guardar a mudança.");
+  const salvo = await salvarNoServidor({ silencioso: true });
+  aviso(salvo ? `Recibo tirado do ${form.tipo.value.toLowerCase()} nº ${form.numero.value}.`
+    : "Recibo tirado, mas não deu para salvar no servidor (sem conexão?). Clique em \"Salvar\" quando a internet voltar.", salvo ? undefined : "");
+}
+
+// Cartão de crédito no PDF do cliente: "Crédito 3x" / "Crédito à vista" (a taxa da máquina não aparece)
+const formaNoPdf = (r) => (r.forma === FORMA_CREDITO && r.parcelas ? (r.parcelas > 1 ? `Crédito ${r.parcelas}x` : "Crédito à vista") : r.forma);
+const parcelasNoTexto = (r) => (r.forma === FORMA_CREDITO && r.parcelas ? (r.parcelas > 1 ? ` em ${r.parcelas}x` : " à vista") : "");
 async function gerarRecibo() {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4", compress: true });
@@ -1119,7 +1314,7 @@ async function gerarRecibo() {
   faixaPDF(doc, yi, [
     ["Nº do Recibo", r.numero || "-"],
     ["Data", dataBR(r.data)],
-    ["Forma de Pagamento", r.forma || "-"],
+    ["Forma de Pagamento", formaNoPdf(r) || "-"],
     ["Valor Recebido", numero.format(r.valor)],
   ]);
 
@@ -1131,7 +1326,7 @@ async function gerarRecibo() {
     (f.documento.value.trim() ? `, inscrito(a) no ${rotuloDoc} ${f.documento.value.trim()}` : "") +
     (endereco ? `, com endereço em ${endereco}` : "") +
     `, a importância de ${reais.format(r.valor)} (${valorPorExtenso(r.valor)})` +
-    (r.forma ? `, paga via ${r.forma.toLowerCase().replace("pix", "Pix")}` : "") + ", referente ao descrito abaixo.";
+    (r.forma ? `, paga via ${r.forma.toLowerCase().replace("pix", "Pix")}` + parcelasNoTexto(r) : "") + ", referente ao descrito abaixo.";
   let y = yi + 34;
   doc.setFont("helvetica", "normal"); doc.setFontSize(11); doc.setTextColor(30, 37, 35);
   const linhas = doc.splitTextToSize(txt(corpo), W - 2 * M);
@@ -1140,8 +1335,11 @@ async function gerarRecibo() {
 
   // Referente a: caixa clara com o texto
   const ref = doc.splitTextToSize(txt(r.referente), W - 2 * M - 12);
-  const extra = r.parte === "entrada" && r.total > r.valor
-    ? [txt(`Valor total: ${reais.format(r.total)} - Recebido agora: ${reais.format(r.valor)} - Saldo a pagar: ${reais.format(r.total - r.valor)}`)]
+  // Saldo conta também os recibos já guardados neste documento (ex.: segunda parcela)
+  const saldo = centavos(r.total - r.recebidoAntes - r.valor);
+  const extra = r.parte === "entrada" && saldo > 0
+    ? [txt(`Valor total: ${reais.format(r.total)}` + (r.recebidoAntes ? ` - Já recebido: ${reais.format(r.recebidoAntes)}` : "") +
+      ` - Recebido agora: ${reais.format(r.valor)} - Saldo a pagar: ${reais.format(saldo)}`)]
     : [];
   const hCaixa = 12 + (ref.length + extra.length) * 5.2;
   doc.setFillColor(242, 245, 247); doc.rect(M, y, W - 2 * M, hCaixa, "F");
@@ -1198,7 +1396,8 @@ function assinaturaRecortada() {
   return imagemParaDataURL(ASSINATURA_RECIBO, 700, "image/png").catch(() => null);
 }
 form.reciboValor.addEventListener("input", () => soValorEmReais(form.reciboValor));
-document.querySelector("#baixar-recibo").addEventListener("click", async () => {
+// Confere os campos antes de baixar (pdf) ou só guardar. Devolve false e mostra o que falta
+function conferirRecibo({ pdf }) {
   const erroRecibo = document.querySelector("#erro-recibo");
   erroRecibo.hidden = true;
   form.querySelectorAll(".invalido").forEach((c) => c.classList.remove("invalido"));
@@ -1206,15 +1405,54 @@ document.querySelector("#baixar-recibo").addEventListener("click", async () => {
   const faltando = [];
   if (!form.cliente.value.trim()) faltando.push(form.cliente);
   if (!r.valor) faltando.push(form.reciboValor);
-  if (!r.referente) faltando.push(form.reciboRef);
+  if (pdf && !r.referente) faltando.push(form.reciboRef);
   if (faltando.length) {
     faltando.forEach((c) => c.classList.add("invalido"));
-    erroRecibo.textContent = "Para o recibo, preencha o nome do cliente, o valor recebido e o \"referente a\".";
+    erroRecibo.textContent = pdf
+      ? "Para o recibo, preencha o nome do cliente, o valor recebido e o \"referente a\"."
+      : "Para guardar, preencha o nome do cliente e o valor recebido.";
     erroRecibo.hidden = false;
-    return;
+    return false;
   }
-  if (!window.jspdf) { erroRecibo.textContent = "Não foi possível carregar o gerador de PDF. Verifique a internet e tente de novo."; erroRecibo.hidden = false; return; }
-  await gerarRecibo();
+  if (pdf && !window.jspdf) { erroRecibo.textContent = "Não foi possível carregar o gerador de PDF. Verifique a internet e tente de novo."; erroRecibo.hidden = false; return false; }
+  return true;
+}
+const PARTE_CURTA = { total: "valor total", entrada: "entrada", restante: "quitação" };
+// Guarda o recebimento no documento e salva no servidor; com pdf, baixa o recibo também.
+// Os dois botões ficam parados enquanto salva (um toque duplo não guarda duas vezes)
+async function guardarRecibo({ pdf }) {
+  const botoes = [document.querySelector("#baixar-recibo"), document.querySelector("#guardar-recibo")];
+  botoes.forEach((b) => { b.disabled = true; });
+  try {
+    // Documento ainda não salvo: salva antes, para o recibo sair com o número que ficou salvo
+    if (!form.idServidor.value) await salvarNoServidor({ silencioso: true });
+    const r = dadosRecibo();
+    const atualizou = registrarRecibo(r);
+    atualizar();
+    const salvo = await salvarNoServidor({ silencioso: true });
+    if (pdf) await gerarRecibo();
+    const tx = taxaDoRecibo(r);
+    const oQue = pdf ? "Recibo baixado e guardado" : `Recebimento de ${reais.format(r.valor)} (${PARTE_CURTA[r.parte]}) guardado`;
+    aviso(salvo
+      ? `${oQue} no ${form.tipo.value.toLowerCase()} nº ${form.numero.value}. ` +
+        (atualizou ? "Ele substituiu o que tinha o mesmo nº, a mesma parte e a mesma data. " : "") +
+        (tx.desconto ? `No cartão ${r.parcelas}x, a taxa da máquina é ${reais.format(tx.desconto)} e entram ${reais.format(tx.liquido)} no caixa. ` : "") +
+        textoSaldo(somaRecibos(recibosDaTela()), centavos(totais().total))
+      : `${oQue} neste aparelho, mas não deu para salvar no servidor (sem conexão?). Clique em "Salvar" quando a internet voltar.`,
+    salvo ? undefined : "");
+  } finally {
+    botoes.forEach((b) => { b.disabled = false; });
+  }
+}
+document.querySelector("#baixar-recibo").addEventListener("click", () => {
+  if (!conferirRecibo({ pdf: true })) return;
+  // "Guardar no documento" desmarcado: só baixa o PDF, como antes
+  if (!document.querySelector("#recibo-guardar").checked) return gerarRecibo();
+  return guardarRecibo({ pdf: true });
+});
+// "Só guardar": registra a entrada (ou o pagamento) sem baixar o PDF
+document.querySelector("#guardar-recibo").addEventListener("click", () => {
+  if (conferirRecibo({ pdf: false })) guardarRecibo({ pdf: false });
 });
 
 /* ---------- Pedido vindo do simulador do site (link #i=...) ---------- */
@@ -1307,6 +1545,9 @@ function liberar(adm, usuario) {
   // e ainda não tem essa função (é da numeração por mês da EDD)
   botaoRenumerar.hidden = true;
   usuarioAtual = usuario || "";
+  // Menu e painel (js/painel.js): nome no topo e primeira tela (painel, ou o gerador se veio de um link do site)
+  mostrarUsuario(adm, usuarioAtual);
+  abrirTelaInicial();
   iniciar();
 }
 
@@ -1332,7 +1573,8 @@ formLogin.addEventListener("submit", async (e) => {
   }
   try { (formLogin.lembrar.checked ? localStorage : sessionStorage).setItem(CHAVE_ACESSO, r.acesso); } catch (err) {}
   formLogin.reset();
-  liberar(r.adm, r.usuario);
+  // O servidor da Cortinas Nordeste não devolve o login no "/login": usa o que foi digitado
+  liberar(r.adm, r.usuario || usuario);
 });
 
 document.querySelector("#sair").addEventListener("click", () => {
@@ -1427,7 +1669,6 @@ formAcesso.addEventListener("submit", async (e) => {
    "Salvar" (e "Baixar PDF") guardam o orçamento no servidor; "Meus orçamentos" lista, busca e reabre.
    Cada pessoa vê os seus; o administrador vê todos. */
 const STATUS = ["Orçamento", "Aprovado", "Em produção", "Pronto", "Instalado", "Perdido"];
-const painelLista = document.querySelector("#painel-lista");
 const listaOrc = document.querySelector("#lista-orc");
 const listaMsg = document.querySelector("#lista-msg");
 let orcamentosSalvos = [];
@@ -1442,6 +1683,33 @@ function resumoPara(dados, total) {
   return { numero: c.numero, tipo: c.tipo, cliente: c.cliente, bairro: c.bairro, data: c.data, total };
 }
 
+/* Nome do cliente do orçamento salvo que está na tela. Mudar o nome NÃO cria outro documento:
+   salvar atualiza o mesmo. Documento novo só em "Copiar" e em "Novo orçamento". */
+const nomeSimples = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+let resumoPorId = new Map();
+function clienteDoSalvo() {
+  if (form.clienteSalvo.value.trim()) return form.clienteSalvo.value;
+  const o = resumoPorId.get(form.idServidor.value);
+  return o ? o.cliente || "" : "";
+}
+function trocouCliente() {
+  if (!form.idServidor.value) return false;
+  const antigo = nomeSimples(clienteDoSalvo());
+  const atual = nomeSimples(form.cliente.value);
+  // Só completou ou encurtou o nome ("Maria" -> "Maria Silva"): é o mesmo cliente
+  return !!antigo && !!atual && !antigo.includes(atual) && !atual.includes(antigo);
+}
+// Salvar sempre atualiza o MESMO documento, mesmo com o nome do cliente mudado.
+// Documento novo só nasce em "Copiar" e em "Novo orçamento". Devolve "" (nada foi separado)
+function separarSeTrocouCliente() {
+  return "";
+}
+function marcarSalvo() {
+  form.clienteSalvo.value = form.cliente.value.trim();
+  form.numeroSalvo.value = form.numero.value.trim();
+}
+
+let ultimoSeparado = "";
 // Guarda no servidor o que está na tela. Devolve true se salvou
 async function salvarNoServidor({ silencioso = false } = {}) {
   const t = totais();
@@ -1449,19 +1717,29 @@ async function salvarNoServidor({ silencioso = false } = {}) {
     if (!silencioso) aviso("Preencha pelo menos o cliente ou um item antes de salvar.", "");
     return false;
   }
+  const idAntes = form.idServidor.value, numeroAntes = form.numero.value, recibosAntes = form.recibos.value;
+  const clienteAntigo = separarSeTrocouCliente();
   const dados = dadosAtuais();
   const r = await api("POST", "/orcamentos", { id: form.idServidor.value, dados, resumo: resumoPara(dados, t.total) })
     .catch(() => ({ ok: false, erro: "Sem conexão com o servidor. O rascunho continua guardado neste aparelho." }));
   if (!r.ok) {
+    // Não salvou: volta como estava, para a próxima tentativa decidir de novo
+    if (clienteAntigo) { form.idServidor.value = idAntes; form.numero.value = numeroAntes; form.recibos.value = recibosAntes; }
     if (!silencioso) aviso(r.erro || "Não foi possível salvar. Tente de novo.", "");
     return false;
   }
   form.idServidor.value = r.id;
+  anotarRecibosSalvos(r.id, recibosDaTela());
   carregarClientes(); // cliente novo entra no cadastro
   // O servidor pode ter trocado o número (outra pessoa usou o mesmo ao mesmo tempo)
   if (r.numero) form.numero.value = r.numero;
+  marcarSalvo();
+  if (clienteAntigo) atualizar();
   salvarRascunho();
-  if (!silencioso) aviso(`${form.tipo.value} nº ${form.numero.value} salvo. Ele aparece em "Meus orçamentos" em qualquer aparelho.`);
+  ultimoSeparado = clienteAntigo;
+  if (!silencioso) aviso(clienteAntigo
+    ? `Cliente diferente: salvo como ${form.tipo.value.toLowerCase()} novo nº ${form.numero.value}. O de ${clienteAntigo} continua salvo em "Meus orçamentos".`
+    : `${form.tipo.value} nº ${form.numero.value} salvo. Ele aparece em "Meus orçamentos" em qualquer aparelho.`);
   return true;
 }
 document.querySelector("#salvar").addEventListener("click", async (e) => {
@@ -1524,22 +1802,24 @@ function desenharLista() {
   const palavras = simples(document.querySelector("#busca-orc").value).split(/\s+/).filter(Boolean);
   const tipo = document.querySelector("#filtro-tipo").value;
   const status = document.querySelector("#filtro-status").value;
+  const mes = document.querySelector("#filtro-mes").value;
   const verArquivados = document.querySelector("#ver-arquivados").checked;
   const visiveis = orcamentosSalvos.filter((o) => {
     const texto = simples([o.cliente, o.numero, o.bairro].join(" "));
     return o.arquivado === verArquivados &&
       (!tipo || (o.tipo || "Orçamento") === tipo) &&
       (!status || o.status === status) &&
+      (!mes || mesDe(o) === mes) &&
       palavras.every((p) => texto.includes(p));
   });
   const soma = visiveis.reduce((t, o) => t + (o.total || 0), 0);
-  document.querySelector("#painel-lista h2").textContent = verArquivados ? "Pedidos/orçamentos desativados" : "Meus orçamentos";
+  document.querySelector("#titulo-lista").textContent = verArquivados ? "Pedidos/orçamentos desativados" : "Meus orçamentos";
   document.querySelector("#lista-resumo").textContent = visiveis.length
     ? `${visiveis.length} ${visiveis.length === 1 ? "item" : "itens"} · ${reais.format(soma)}`
     : "";
   listaOrc.innerHTML = "";
   if (!visiveis.length) {
-    listaOrc.innerHTML = `<li><span class="vazio">${verArquivados && !palavras.length && !tipo && !status ? "Nenhum pedido ou orçamento desativado." : orcamentosSalvos.length ? "Nada encontrado com esse filtro." : 'Nenhum orçamento salvo ainda. Use o botão "Salvar" ou "Baixar PDF".'}</span></li>`;
+    listaOrc.innerHTML = `<li><span class="vazio">${verArquivados && !palavras.length && !tipo && !status && !mes ? "Nenhum pedido ou orçamento desativado." : orcamentosSalvos.length ? "Nada encontrado com esse filtro." : 'Nenhum orçamento salvo ainda. Use o botão "Salvar" ou "Baixar PDF".'}</span></li>`;
     return;
   }
   // Separado por mês (o mais recente em cima); dentro do mês, orçamentos e depois pedidos, em ordem crescente
@@ -1573,7 +1853,7 @@ function desenharLista() {
     valor.textContent = reais.format(o.total || 0);
     const info = document.createElement("span");
     info.className = "salvos__info";
-    info.textContent = [o.bairro, `alterado em ${dataBR(String(o.atualizado || "").slice(0, 10))}`, o.dono !== usuarioAtual && o.dono ? `feito por ${o.dono}` : ""].filter(Boolean).join(" · ");
+    info.textContent = [o.bairro, o.data ? `de ${dataBR(o.data)}` : "", `alterado em ${dataBR(String(o.atualizado || "").slice(0, 10))}`, o.dono !== usuarioAtual && o.dono ? `feito por ${o.dono}` : ""].filter(Boolean).join(" · ");
 
     const acoes = document.createElement("div");
     acoes.className = "salvos__acoes";
@@ -1582,8 +1862,7 @@ function desenharLista() {
     sel.setAttribute("aria-label", "Status");
     sel.innerHTML = STATUS.map((s) => `<option value="${s}"${s === o.status ? " selected" : ""}>${s === "Orçamento" ? "Em aberto" : s}</option>`).join("");
     sel.addEventListener("change", async () => {
-      const res = await api("POST", "/orcamentos/status", { id: o.id, status: sel.value }).catch(() => ({ ok: false }));
-      if (res.ok) o.status = sel.value;
+      const res = await mudarStatus(o, sel.value);
       avisoLista(res.ok ? `Nº ${o.numero}: status "${sel.value}".` : res.erro || "Não deu certo, tente de novo.", res.ok);
       desenharLista();
     });
@@ -1654,13 +1933,168 @@ botaoRenumerar.addEventListener("click", async () => {
   avisoLista(`Pronto: ${r.mudancas.length} ${r.mudancas.length === 1 ? "documento renumerado" : "documentos renumerados"}.`, true);
 });
 
+// Muda o status no servidor ("Meus orçamentos" e quadro de produção do painel)
+async function mudarStatus(o, status) {
+  const res = await api("POST", "/orcamentos/status", { id: o.id, status }).catch(() => ({ ok: false }));
+  // O servidor também grava a hora da mudança (vale para "Instalados nos últimos 30 dias")
+  if (res.ok) { o.status = status; o.atualizado = new Date().toISOString(); }
+  return res;
+}
+
+/* Lista do servidor: serve para "Meus orçamentos", o cadastro de clientes e o painel (js/painel.js) */
+let salvosCarregados = false;
+async function buscarSalvos() {
+  const r = await api("GET", "/orcamentos").catch(() => ({ ok: false, erro: "Sem conexão com o servidor." }));
+  if (!r.ok || !Array.isArray(r.orcamentos)) return { ok: false, erro: r.erro || "Não foi possível carregar a lista." };
+  orcamentosSalvos = r.orcamentos;
+  resumoPorId = new Map(orcamentosSalvos.map((o) => [o.id, o]));
+  aplicarDatasGuardadas(orcamentosSalvos);
+  montarClientes(orcamentosSalvos);
+  salvosCarregados = true;
+  return { ok: true };
+}
+// Painel e clientes: busca, redesenha e completa as datas que faltarem
+async function carregarSalvos() {
+  const r = await buscarSalvos();
+  if (!r.ok) return r;
+  atualizarPainel();
+  if (await buscarDatasQueFaltam(orcamentosSalvos)) atualizarPainel();
+  return r;
+}
 async function carregarLista() {
   listaOrc.innerHTML = '<li><span class="vazio">Carregando...</span></li>';
-  const r = await api("GET", "/orcamentos").catch(() => ({ ok: false, erro: "Sem conexão com o servidor." }));
-  if (!r.ok) { listaOrc.innerHTML = ""; return avisoLista(r.erro || "Não foi possível carregar a lista."); }
-  orcamentosSalvos = r.orcamentos;
-  montarClientes(orcamentosSalvos);
+  const r = await buscarSalvos();
+  if (!r.ok) { listaOrc.innerHTML = ""; return avisoLista(r.erro); }
+  montarFiltroMes();
   desenharLista();
+  // Os que vieram sem a data do documento: busca a data (uma vez só) e redesenha já no mês certo
+  if (await buscarDatasQueFaltam(orcamentosSalvos)) { montarFiltroMes(); desenharLista(); }
+}
+
+/* Data do documento na lista. O servidor só manda a data nos salvos depois que ele foi atualizado;
+   sem ela, o documento caía no mês em que foi alterado pela última vez (mudar o status ou baixar o PDF
+   de um orçamento de outubro jogava ele para novembro, e "outubro" sumia da lista).
+   Aqui a data é lida do próprio documento e guardada neste aparelho para não buscar de novo. */
+const CHAVE_DATAS = "cn-orcamento-datas";
+function lerDatasGuardadas() {
+  try { return JSON.parse(localStorage.getItem(CHAVE_DATAS)) || {}; } catch (e) { return {}; }
+}
+function aplicarDatasGuardadas(lista) {
+  const guardadas = lerDatasGuardadas();
+  lista.forEach((o) => {
+    const g = guardadas[o.id];
+    // Só vale se o documento não mudou desde que a data foi lida
+    if (!o.data && g && g.a === o.atualizado) o.data = g.d;
+  });
+}
+async function buscarDatasQueFaltam(lista) {
+  const faltam = lista.filter((o) => !o.data);
+  if (!faltam.length) return false;
+  const guardadas = lerDatasGuardadas();
+  let achou = false;
+  const fila = faltam.slice();
+  const trabalhador = async () => {
+    while (fila.length) {
+      const o = fila.shift();
+      const r = await api("GET", `/orcamentos/${o.id}`).catch(() => null);
+      // Já que abriu o documento, anota também os recibos dele (aba Financeiro)
+      if (r && r.ok && r.dados) anotarRecibos(o, r.dados);
+      const d = r && r.ok && r.dados && r.dados.campos && r.dados.campos.data;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d || "")) continue;
+      o.data = d;
+      guardadas[o.id] = { a: o.atualizado, d };
+      achou = true;
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(trabalhador));
+  // Tira da memória os que não existem mais
+  const ids = new Set(lista.map((o) => o.id));
+  Object.keys(guardadas).forEach((id) => { if (!ids.has(id)) delete guardadas[id]; });
+  try { localStorage.setItem(CHAVE_DATAS, JSON.stringify(guardadas)); } catch (e) {}
+  guardarRecibosLidos({ podar: true });
+  return achou;
+}
+
+/* Recibos de cada documento, para a aba Financeiro do painel (js/financeiro.js).
+   A lista do servidor não traz os recibos: eles são lidos do próprio documento e guardados neste
+   aparelho enquanto o documento não muda. Antes de 30/11/2026 o gerador não guardava recibos,
+   então documentos que não mudaram desde então nem precisam ser abertos. */
+const INICIO_RECIBOS = "2026-11-30";
+let recibosLidos = null; // { id: { a: "alterado em" do documento quando foi lido, r: [recibos], t: telefone, p: previsão, d: data } }
+const chaveRecibosLidos = () => `edd-orcamento-recibos-${usuarioAtual || "anonimo"}`;
+function lerRecibosLidos() {
+  if (!recibosLidos) {
+    try { recibosLidos = JSON.parse(localStorage.getItem(chaveRecibosLidos())) || {}; } catch (e) { recibosLidos = {}; }
+  }
+  return recibosLidos;
+}
+function guardarRecibosLidos({ podar = false } = {}) {
+  if (!recibosLidos) return;
+  // Depois de ler a lista: tira da memória os documentos que não estão mais nela
+  if (podar && salvosCarregados) Object.keys(recibosLidos).forEach((id) => { if (!resumoPorId.has(id)) delete recibosLidos[id]; });
+  try { localStorage.setItem(chaveRecibosLidos(), JSON.stringify(recibosLidos)); } catch (e) {}
+}
+// Junto com os recibos: telefone (só os números), previsão de entrega e data do documento,
+// que vão no "Enviar ao EddFinança" (js/financeiro.js) e a lista do servidor não traz
+const ehDataIso = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "");
+const extrasDosCampos = (c = {}) => ({
+  t: String(c.telefone || "").replace(/\D/g, "").slice(0, 13),
+  p: ehDataIso(c.previsao) ? c.previsao : "",
+  d: ehDataIso(c.data) ? c.data : "",
+});
+function anotarRecibos(o, dados) {
+  const campos = (dados && dados.campos) || {};
+  lerRecibosLidos()[o.id] = { a: o.atualizado || "", r: lerRecibos(campos), ...extrasDosCampos(campos) };
+}
+// Acabou de salvar o que está na tela: o painel já mostra os recibos novos, sem abrir o documento de novo
+function anotarRecibosSalvos(id, lista) {
+  const o = resumoPorId.get(id);
+  if (o) o.atualizado = new Date().toISOString();
+  lerRecibosLidos()[id] = {
+    a: o ? o.atualizado : "", r: lista,
+    ...extrasDosCampos({ telefone: form.telefone.value, previsao: form.previsao.value, data: form.data.value }),
+  };
+  guardarRecibosLidos();
+}
+// Telefone, previsão de entrega e data já conhecidos de um documento da lista ("" no que não se sabe)
+function extrasDoDoc(o) {
+  const g = lerRecibosLidos()[o.id] || {};
+  return { telefone: g.t || "", previsao: g.p || "", data: o.data || g.d || "" };
+}
+const recibosPorLer = (o) => !o.arquivado && String(o.atualizado || "") >= INICIO_RECIBOS &&
+  !((lerRecibosLidos()[o.id] || {}).a === o.atualizado);
+// Recibos já conhecidos de um documento da lista ([] se não tem, ou se ainda não foi lido)
+function recibosDoDoc(o) {
+  const g = lerRecibosLidos()[o.id];
+  return g ? g.r : [];
+}
+// Abre os documentos que mudaram e ainda não tiveram os recibos lidos. aoAvancar(feitos, total) a cada um
+async function buscarRecibosQueFaltam(lista, aoAvancar) {
+  const faltam = lista.filter(recibosPorLer);
+  if (!faltam.length) return false;
+  const fila = faltam.slice();
+  let feitos = 0;
+  const trabalhador = async () => {
+    while (fila.length) {
+      const o = fila.shift();
+      const r = await api("GET", `/orcamentos/${o.id}`).catch(() => null);
+      if (r && r.ok && r.dados) anotarRecibos(o, r.dados);
+      feitos++;
+      if (aoAvancar) aoAvancar(feitos, faltam.length);
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(trabalhador));
+  guardarRecibosLidos({ podar: true });
+  return true;
+}
+// Opções do filtro de mês: os meses que têm documento, o mais recente primeiro
+function montarFiltroMes() {
+  const sel = document.querySelector("#filtro-mes");
+  const atual = sel.value;
+  const meses = [...new Set(orcamentosSalvos.map(mesDe))].sort().reverse();
+  sel.innerHTML = '<option value="">Todos os meses</option>' +
+    meses.map((m) => `<option value="${m}">${nomeMes(m)}</option>`).join("");
+  sel.value = meses.includes(atual) ? atual : "";
 }
 /* ---------- Cadastro de clientes ----------
    Vem dos orçamentos e pedidos já salvos no servidor (os seus; o administrador vê de todos).
@@ -1681,18 +2115,22 @@ function montarClientes(lista) {
     const chave = semAcento(o.cliente);
     if (!chave) return;
     const c = porNome.get(chave);
-    if (!c) porNome.set(chave, { nome: o.cliente.trim(), bairro: o.bairro || "", id: o.id, numero: o.numero, data: o.data, quando: String(o.atualizado || ""), qtd: 1 });
+    // total: soma dos documentos que não foram apagados; ultima: data do documento mais novo (tela Clientes)
+    const valor = o.arquivado ? 0 : Number(o.total) || 0;
+    if (!c) porNome.set(chave, { nome: o.cliente.trim(), bairro: o.bairro || "", id: o.id, numero: o.numero, data: o.data, quando: String(o.atualizado || ""), qtd: 1, total: valor, ultima: o.data || "" });
     else {
       c.qtd++;
+      c.total += valor;
+      if (String(o.data || "") > c.ultima) c.ultima = o.data;
       // Fica com o documento mais recente (dados mais atualizados do cliente)
       if (String(o.atualizado || "") > c.quando) Object.assign(c, { nome: o.cliente.trim(), bairro: o.bairro || c.bairro, id: o.id, numero: o.numero, data: o.data, quando: String(o.atualizado || "") });
     }
   });
   clientes = [...porNome.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 }
+// Atualiza o cadastro de clientes (e o painel) com a lista do servidor
 async function carregarClientes() {
-  const r = await api("GET", "/orcamentos").catch(() => null);
-  if (r && r.ok && Array.isArray(r.orcamentos)) montarClientes(r.orcamentos);
+  return carregarSalvos();
 }
 function fecharClientes() {
   listaClientes.hidden = true;
@@ -1783,13 +2221,14 @@ form.cliente.addEventListener("input", () => { if (dicaCliente.classList.contain
 // Abre um orçamento salvo: ele passa a ter o próprio rascunho neste aparelho
 async function abrirSalvo(id, totalSalvo) {
   const r = await api("GET", `/orcamentos/${id}`).catch(() => ({ ok: false, erro: "Sem conexão com o servidor." }));
-  if (!r.ok) { desenharLista(); return avisoLista(r.erro || "Não foi possível abrir."); }
+  if (!r.ok) { desenharLista(); return avisoTela(r.erro || "Não foi possível abrir."); }
   chaveRascunho = `${CHAVE_RASCUNHO}-s-${id}`;
   history.replaceState(null, "", location.pathname);
   aplicarDados(r.dados);
   form.idServidor.value = id;
+  marcarSalvo();
   atualizar();
-  painelLista.close();
+  mostrarTela("orcamento", { rolar: false });
   aviso(`${form.tipo.value} nº ${form.numero.value} aberto. Depois de alterar, clique em "Salvar".`);
   // Orçamento salvo antes de os itens guardarem o preço: recalculado com a tabela de hoje pode dar outro total
   const agora = totais().total;
@@ -1800,15 +2239,61 @@ async function abrirSalvo(id, totalSalvo) {
   }
   window.scrollTo({ top: 0 });
 }
+/* Links do EddFinança (Quem me deve): #doc=<id> é o "Quitar no gerador" (abre já no recibo do que falta)
+   e #entrada=<id> é o "Registrar entrada" (abre no recibo de entrada, para escrever quanto recebeu). */
+const lerDocDoLink = () => {
+  const m = location.hash.match(/^#(doc|entrada)=([A-Za-z0-9_-]{1,40})$/);
+  return m ? { id: m[2], entrada: m[1] === "entrada" } : null;
+};
+async function abrirDocDoLink() {
+  const link = lerDocDoLink();
+  if (!link) return;
+  history.replaceState(null, "", location.pathname);
+  await abrirParaReceber(link.id, { entrada: link.entrada, eddfin: true });
+}
+/* Abre um documento salvo já no bloco do recibo. Com entrada (e nada recebido ainda): recibo de entrada,
+   com o valor para escrever. Sem: recibo do que falta, com valor, número, data e "referente a" automáticos.
+   Também é o "Registrar entrada" / "Registrar pagamento" da lista "Falta receber" da aba Financeiro. */
+async function abrirParaReceber(id, { entrada = false, eddfin = false } = {}) {
+  const salvo = resumoPorId.get(id);
+  await abrirSalvo(id, salvo && salvo.total);
+  if (form.idServidor.value !== id) return; // não abriu: o aviso do erro já está na tela
+  const total = centavos(totais().total), recebido = somaRecibos(recibosDaTela());
+  const doc = `${form.tipo.value} nº ${form.numero.value}`;
+  const depois = eddfin ? ` Depois, toque em "Enviar ao EddFinança", na aba Financeiro do painel.` : "";
+  // Total diferente do salvo: fica o aviso de conferir os valores (do abrirSalvo), que vale mais
+  const conferir = salvo && salvo.total && Math.abs(total - salvo.total) > 0.01;
+  const deEntrada = entrada && recebido <= 0;
+  if (total && recebido >= total - 0.005) {
+    if (!conferir) aviso(`${doc} já está pago por completo.` + (eddfin ? ` Para o EddFinança ficar igual, use "Enviar ao EddFinança" na aba Financeiro do painel.` : ""));
+  } else {
+    form.reciboParte.value = deEntrada ? "entrada" : recebido > 0 ? "restante" : "total";
+    ["reciboValor", "reciboNumero", "reciboData", "reciboRef"].forEach((n) => { form[n].value = ""; });
+    atualizar();
+    if (!conferir) {
+      aviso(deEntrada
+        ? `${doc} aberto para registrar a entrada. Escreva quanto recebeu e a forma de pagamento, e toque em "Só guardar" ` +
+          `(ou em "Baixar recibo", para ter o PDF).` + depois
+        : `${doc} aberto${eddfin ? " pelo EddFinança" : ""}, já com o recibo ${recebido > 0 ? "do que falta" : "do valor total"} ` +
+          `(${reais.format(dadosRecibo().valor)}). Confira o valor e a forma de pagamento e toque em "Baixar recibo" (ou em "Só guardar").` + depois);
+    }
+  }
+  document.querySelector("#bloco-recibo").scrollIntoView({ block: "start" });
+  // Entrada: o valor é o que o cliente deu, então o cursor já vai para ele
+  if (deEntrada && form.reciboValor) form.reciboValor.focus({ preventScroll: true });
+}
+window.addEventListener("hashchange", () => { if (iniciado && lerDocDoLink()) abrirDocDoLink(); });
 // Copia um orçamento salvo para um novo, com o próximo número e a data de hoje. O original não muda
 async function copiarSalvo(id) {
   const r = await api("GET", `/orcamentos/${id}`).catch(() => ({ ok: false, erro: "Sem conexão com o servidor." }));
-  if (!r.ok) { desenharLista(); return avisoLista(r.erro || "Não foi possível copiar."); }
+  if (!r.ok) { desenharLista(); return avisoTela(r.erro || "Não foi possível copiar."); }
   const fechado = fecharAtual();
   aplicarDados(r.dados);
   const origem = form.numero.value;
   form.idServidor.value = "";
   form.numero.value = "";
+  // Os recibos são do original: a cópia começa sem nenhum recebido
+  form.recibos.value = "";
   form.data.value = hoje();
   form.validade.value = somarDias(form.data.value, VALIDADE_DIAS);
   form.previsao.value = "";
@@ -1816,18 +2301,13 @@ async function copiarSalvo(id) {
   // A cópia é um orçamento novo, de hoje: usa os preços da tabela de hoje
   listaItens.querySelectorAll('[data-campo="precoBase"]').forEach((c) => { c.value = ""; });
   await numerarNovo(fechado);
-  painelLista.close();
+  mostrarTela("orcamento", { rolar: false });
   aviso(`Cópia do nº ${origem} aberta como nº ${form.numero.value || "novo"}. Altere o que precisar e clique em "Salvar".`);
   window.scrollTo({ top: 0 });
 }
 
-document.querySelector("#abrir-lista").addEventListener("click", () => {
-  avisoLista("");
-  painelLista.showModal();
-  carregarLista();
-});
-document.querySelector("#fechar-lista").addEventListener("click", () => painelLista.close());
-["#busca-orc", "#filtro-tipo", "#filtro-status", "#ver-arquivados"].forEach((s) => {
+// "Meus orçamentos" agora é uma tela do menu (js/painel.js abre e carrega a lista)
+["#busca-orc", "#filtro-tipo", "#filtro-status", "#filtro-mes", "#ver-arquivados"].forEach((s) => {
   document.querySelector(s).addEventListener("input", desenharLista);
 });
 
@@ -1855,8 +2335,9 @@ async function iniciar() {
   if (!form.consideracoes.value) form.consideracoes.value = CONSIDERACOES_PADRAO;
   if (!form.data.value) form.data.value = hoje();
   atualizar();
-  // Primeiro sobem os rascunhos antigos (a numeração acompanha), depois vem a sugestão do próximo nº
-  importarRascunhos().then(sugerirNumero).then(carregarClientes);
+  // Primeiro sobem os rascunhos antigos (a numeração acompanha), depois vem a sugestão do próximo nº.
+  // Link #doc= (do EddFinança): o documento abre depois disso, para a sugestão não mexer nele
+  importarRascunhos().then(sugerirNumero).then(abrirDocDoLink).then(carregarClientes);
 }
 
 // Já entrou antes neste aparelho? Confirma com o servidor (vale bloqueio na hora)
