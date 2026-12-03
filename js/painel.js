@@ -1,0 +1,1069 @@
+/* =========================================================
+   Cortinas Nordeste — menu e painel do gerador de orçamento
+   - Menu lateral claro com a logo (clicar na logo volta para o Painel) e troca de telas
+   - Painel "Comercial": saudação, cartões do mês (clicar abre a lista daquele mês),
+     gráfico do ano em colunas, últimos documentos e produção agora
+   - Painel "Produção": pedidos por etapa (a produzir, em produção, pronto e instalado)
+   - Outras abas do painel (ex.: Financeiro) entram por window.painelAbas.nome =
+     { titulo?, desenhar(docs, { mes, dono, secao, carregado }), resumo?(docs, { mes, dono }) }
+   - Clientes: cadastro tirado dos orçamentos e pedidos salvos
+   Os números vêm da mesma lista de "Meus orçamentos" (js/orcamento.js: orcamentosSalvos,
+   clientes, mesDe, nomeMes, api...). Este arquivo carrega antes do gerador e só usa essas
+   coisas depois que a página abriu. Para o gerador ficam: mostrarTela, mostrarUsuario,
+   abrirTelaInicial, atualizarPainel, avisoTela e telaVisivel.
+   ========================================================= */
+(() => {
+  const app = document.querySelector("#app");
+  const botaoMenu = document.querySelector("#abrir-menu");
+  const fundoMenu = document.querySelector("#menu-fundo");
+  const telaPainel = document.querySelector("#tela-painel");
+  const caixaAbas = document.querySelector(".abas");
+  const areaGrafico = document.querySelector("#grafico-area");
+  const caixaTabela = document.querySelector("#grafico-tabela");
+  const caixaListaMes = document.querySelector("#lista-mes");
+  const selMes = document.querySelector("#painel-mes");
+  const selDono = document.querySelector("#painel-dono");
+  const botaoAtualizar = document.querySelector("#painel-atualizar");
+  const botaoTabela = document.querySelector("#grafico-alternar");
+  const botaoBaixar = document.querySelector("#grafico-baixar");
+  const buscaClientesTela = document.querySelector("#busca-clientes");
+  const telaCelular = window.matchMedia("(max-width: 900px)");
+  const telaEstreita = window.matchMedia("(max-width: 760px)");
+  const CHAVE_TELA = "cn-orcamento-tela";
+  const CHAVE_MENU = "cn-orcamento-menu-estreito";
+  const TELAS = ["painel", "orcamento", "lista", "clientes"];
+  const TITULOS = { painel: "Painel", orcamento: "Gerador de orçamento", lista: "Orçamentos", clientes: "Clientes" };
+  const ABAS_FIXAS = ["comercial", "producao"];
+  // Registro das outras abas do painel (pode ter sido criado antes deste arquivo carregar)
+  window.painelAbas = window.painelAbas || {};
+
+  let telaAtual = "";
+  let aba = "comercial";
+  let mesPainel = "";      // "2026-11" (o mês dos cartões e do destaque no gráfico)
+  let donoPainel = "";     // "" = todos
+  let mesesPainel = [];    // meses que aparecem na escolha de mês
+  let listaMes = "";       // lista do mês aberta: "" (nenhuma), "ped", "orc" ou "conv"
+  let nomeUsuario = "";
+  let verTabela = false;
+  let grafico = null;      // { ano, dados, ate, sel } do último desenho
+  let larguraGrafico = 0;
+  let ultimaBusca = 0;
+  let buscando = null;
+
+  /* ---------- Menu lateral ---------- */
+  const menuAberto = () => app.classList.contains("menu-aberto");
+  function marcarBotaoMenu() {
+    const celular = telaCelular.matches;
+    botaoMenu.setAttribute("aria-expanded", String(celular ? menuAberto() : !app.classList.contains("menu-estreito")));
+    botaoMenu.setAttribute("aria-label", celular ? "Abrir ou fechar o menu" : "Recolher ou mostrar o menu");
+  }
+  function abrirMenu(abrir) {
+    if (!telaCelular.matches) abrir = false;
+    app.classList.toggle("menu-aberto", abrir);
+    fundoMenu.hidden = !abrir;
+    marcarBotaoMenu();
+  }
+  try { if (localStorage.getItem(CHAVE_MENU)) app.classList.add("menu-estreito"); } catch (e) {}
+  marcarBotaoMenu();
+  botaoMenu.addEventListener("click", () => {
+    if (telaCelular.matches) return abrirMenu(!menuAberto());
+    // Computador: menu com o nome dos itens ou recolhido (só os ícones)
+    const estreito = !app.classList.contains("menu-estreito");
+    app.classList.toggle("menu-estreito", estreito);
+    try { localStorage.setItem(CHAVE_MENU, estreito ? "1" : ""); } catch (e) {}
+    marcarBotaoMenu();
+  });
+  fundoMenu.addEventListener("click", () => abrirMenu(false));
+  telaCelular.addEventListener("change", () => abrirMenu(false));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && menuAberto()) { abrirMenu(false); botaoMenu.focus(); }
+  });
+  document.querySelectorAll(".menu [data-tela]").forEach((b) => b.addEventListener("click", () => irPara(b.dataset.tela)));
+  // Acessos e Sair (tratados no gerador) também fecham o menu do celular
+  document.querySelectorAll(".menu__item:not([data-tela])").forEach((b) => b.addEventListener("click", () => abrirMenu(false)));
+  // Saiu: quem entrar de novo começa pelo painel
+  document.querySelector("#sair").addEventListener("click", () => { try { sessionStorage.removeItem(CHAVE_TELA); } catch (e) {} });
+  // Atalhos (a logo volta para o Painel; "Ver todos", "Abrir"...)
+  document.querySelectorAll("[data-ir]").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.ir === "lista") abrirListaCom();
+    else irPara(b.dataset.ir);
+  }));
+
+  const ehAba = (nome) => ABAS_FIXAS.includes(nome) || !!(nome && window.painelAbas[nome]);
+  function irPara(destino) {
+    if (destino === "painel") return mostrarTela("painel", { aba: "comercial" });
+    if (ehAba(destino)) return mostrarTela("painel", { aba: destino });
+    if (destino === "recibo") {
+      mostrarTela("orcamento", { rolar: false });
+      document.querySelector("#bloco-recibo").scrollIntoView({ block: "start" });
+      return;
+    }
+    mostrarTela(destino);
+  }
+
+  /* ---------- Troca de tela ---------- */
+  function mostrarTela(nome, { aba: novaAba, rolar = true } = {}) {
+    if (!TELAS.includes(nome)) nome = "painel";
+    sincronizarAbas();
+    if (novaAba) aba = ehAba(novaAba) ? novaAba : "comercial";
+    document.querySelectorAll("[data-tela-corpo]").forEach((s) => { s.hidden = s.dataset.telaCorpo !== nome; });
+    telaAtual = nome;
+    document.querySelector("#topo-titulo").textContent = TITULOS[nome];
+    marcarMenu();
+    abrirMenu(false);
+    if (nome === "painel") { mostrarAba(aba); garantirDados(); }
+    if (nome === "clientes") { desenharClientes(); garantirDados(); }
+    if (nome === "lista") { avisoLista(""); carregarLista(); }
+    if (rolar) window.scrollTo({ top: 0 });
+  }
+  // Item do menu marcado e tela guardada (recarregar a página volta para a mesma tela)
+  function marcarMenu() {
+    const marcado = telaAtual === "painel" && aba !== "comercial" && document.querySelector(`.menu [data-tela="${aba}"]`) ? aba : telaAtual;
+    document.querySelectorAll(".menu [data-tela]").forEach((b) => {
+      if (b.dataset.tela === marcado) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    try { sessionStorage.setItem(CHAVE_TELA, marcado); } catch (e) {}
+  }
+  // Primeira tela depois de entrar: link de pedido do site abre o gerador; senão, a última tela ou o painel
+  function abrirTelaInicial() {
+    let t = "";
+    try { t = sessionStorage.getItem(CHAVE_TELA) || ""; } catch (e) {}
+    if (lerPedidoDoLink()) t = "orcamento";
+    sincronizarAbas();
+    if (t && t !== "painel" && ehAba(t)) mostrarTela("painel", { aba: t });
+    else mostrarTela(t || "painel");
+  }
+  // Quem entrou: nome e iniciais no menu; primeiro nome na saudação do painel
+  function mostrarUsuario(adm, usuario) {
+    nomeUsuario = usuario || "";
+    document.querySelectorAll(".usuario-nome").forEach((e) => { e.textContent = nomeUsuario; });
+    document.querySelectorAll(".usuario-papel").forEach((e) => { e.textContent = adm ? "Administrador" : ""; });
+    document.querySelectorAll("[data-iniciais]").forEach((e) => { e.textContent = iniciais(nomeUsuario); });
+  }
+  const partesDoNome = (u) => String(u || "").split("@")[0].split(/[._\-\s]+/).filter(Boolean);
+  // "edduardo" -> "Edduardo"; "ana.vendas@exemplo.com" -> "Ana"
+  function primeiroNome(u) {
+    const p = partesDoNome(u)[0] || "";
+    return p ? p[0].toUpperCase() + p.slice(1).toLowerCase() : "";
+  }
+  function iniciais(u) {
+    const p = partesDoNome(u);
+    if (!p.length) return "";
+    return (p[0][0] + (p[1] ? p[1][0] : p[0][1] || "")).toUpperCase();
+  }
+  // Recado na tela que está aberta
+  function avisoTela(texto, ok) {
+    if (telaAtual === "lista") return avisoLista(texto, ok);
+    const alvo = document.querySelector(telaAtual === "clientes" ? "#clientes-msg" : "#painel-msg");
+    if (telaAtual === "orcamento") return aviso(texto, ok ? undefined : "");
+    alvo.textContent = texto;
+    alvo.style.color = ok ? "#1f6b33" : "";
+    alvo.hidden = !texto;
+  }
+  // Abre "Meus orçamentos" já filtrado (ex.: os documentos de um cliente, os pedidos de um mês)
+  function abrirListaCom({ busca = "", status = "", tipo = "", mes = "" } = {}) {
+    document.querySelector("#busca-orc").value = busca;
+    document.querySelector("#filtro-status").value = status;
+    document.querySelector("#filtro-tipo").value = tipo;
+    const filtroMes = document.querySelector("#filtro-mes");
+    if (mes && ![...filtroMes.options].some((o) => o.value === mes)) filtroMes.add(new Option(nomeMes(mes), mes));
+    filtroMes.value = mes;
+    document.querySelector("#ver-arquivados").checked = false;
+    mostrarTela("lista");
+  }
+
+  /* ---------- Dados do painel ---------- */
+  // Busca a lista no servidor quando falta, ou quando a última busca tem mais de 1 minuto
+  function garantirDados(forcar = false) {
+    atualizarPainel();
+    if (buscando || (!forcar && salvosCarregados && Date.now() - ultimaBusca < 60000)) return buscando;
+    telaPainel.classList.add("painel__carregando");
+    botaoAtualizar.classList.add("girando");
+    buscando = carregarSalvos()
+      .then((r) => {
+        if (r && r.ok) { ultimaBusca = Date.now(); if (document.querySelector("#painel-msg").textContent.startsWith("Não")) avisoTela(""); }
+        else avisoTela((r && r.erro) || "Não foi possível carregar os números. Confira a internet e clique em atualizar.");
+      })
+      .finally(() => {
+        buscando = null;
+        telaPainel.classList.remove("painel__carregando");
+        botaoAtualizar.classList.remove("girando");
+        atualizarPainel();
+      });
+    return buscando;
+  }
+  botaoAtualizar.addEventListener("click", () => garantirDados(true));
+
+  const docsDoPainel = () => (salvosCarregados ? orcamentosSalvos : [])
+    .filter((o) => !o.arquivado && (!donoPainel || o.dono === donoPainel));
+  const STATUS_CONVERTIDO = ["Aprovado", "Em produção", "Pronto", "Instalado"];
+  const somaTotais = (lista) => lista.reduce((t, o) => t + (Number(o.total) || 0), 0);
+  const dataDoc = (o) => o.data || String(o.atualizado || "").slice(0, 10);
+  const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+  const minuscula = (t) => t.replace(/^./, (c) => c.toLowerCase());
+  const mesHoje = () => hoje().slice(0, 7);
+  const doisDigitos = (n) => String(n).padStart(2, "0");
+  function somarMes(mes, n) {
+    const [a, m] = mes.split("-").map(Number);
+    const d = new Date(a, m - 1 + n, 1);
+    return `${d.getFullYear()}-${doisDigitos(d.getMonth() + 1)}`;
+  }
+  // "Novembro" no ano de hoje; "Novembro de 2025" em outro ano
+  const rotuloMes = (mes) => (mes.slice(0, 4) === mesHoje().slice(0, 4) ? nomeMes(mes).replace(/ de \d{4}$/, "") : nomeMes(mes));
+  // Documentos de um mês: pedidos, orçamentos ou orçamentos convertidos (aprovados)
+  function docsDaLista(docs, mes, chave) {
+    const doMes = docs.filter((o) => mesDe(o) === mes);
+    if (chave === "ped") return doMes.filter((o) => o.tipo === "Pedido");
+    const orc = doMes.filter((o) => o.tipo !== "Pedido");
+    return chave === "conv" ? orc.filter((o) => STATUS_CONVERTIDO.includes(o.status)) : orc;
+  }
+  // Quantidade e valor de cada um no mês
+  function numerosDoMes(docs, mes) {
+    const n = {};
+    ["ped", "orc", "conv"].forEach((k) => {
+      const l = docsDaLista(docs, mes, k);
+      n[k] = { qtd: l.length, valor: somaTotais(l) };
+    });
+    return n;
+  }
+
+  // Redesenha o que estiver aberto (o gerador chama depois de buscar a lista no servidor)
+  function atualizarPainel() {
+    if (telaAtual === "painel") desenharPainel();
+    if (telaAtual === "clientes") desenharClientes();
+  }
+  function desenharPainel() {
+    sincronizarAbas();
+    montarFiltros();
+    const docs = docsDoPainel();
+    desenharCabeca(docs);
+    if (aba === "comercial") {
+      desenharCartoes(docs);
+      desenharListaMes(docs);
+      desenharGrafico(docs);
+      desenharUltimos(docs);
+      desenharAgora(docs);
+    } else if (aba === "producao") {
+      desenharProducao(docs);
+    } else {
+      const registro = window.painelAbas[aba];
+      const secao = document.querySelector(`[data-painel-aba="${aba}"]`);
+      try {
+        if (registro && typeof registro.desenhar === "function") registro.desenhar(docs, { mes: mesPainel, dono: donoPainel, secao, carregado: salvosCarregados });
+      } catch (e) {
+        console.error(e);
+        avisoTela("Não foi possível mostrar esta parte do painel agora.");
+      }
+    }
+  }
+
+  // Escolha do mês (do primeiro documento até hoje) e de quem fez (só aparece com mais de uma pessoa)
+  function montarFiltros() {
+    const todos = salvosCarregados ? orcamentosSalvos.filter((o) => !o.arquivado) : [];
+    const atual = mesHoje();
+    const meses = todos.map(mesDe).filter((m) => /^20\d{2}-(0[1-9]|1[0-2])$/.test(m)).sort();
+    const primeiro = meses.length && meses[0] < atual ? meses[0] : atual;
+    const ultimo = meses.length && meses[meses.length - 1] > atual ? meses[meses.length - 1] : atual;
+    mesesPainel = [];
+    for (let m = ultimo; m >= primeiro && mesesPainel.length < 120; m = somarMes(m, -1)) mesesPainel.push(m);
+    if (!mesesPainel.includes(mesPainel)) mesPainel = atual;
+    const chave = mesesPainel.join(",");
+    if (selMes.dataset.chave !== chave) {
+      selMes.replaceChildren(...mesesPainel.map((m) => new Option(nomeMes(m), m)));
+      selMes.dataset.chave = chave;
+    }
+    selMes.value = mesPainel;
+    const donos = [...new Set(todos.map((o) => o.dono).filter(Boolean))].sort();
+    document.querySelector("#campo-painel-dono").hidden = donos.length < 2;
+    if (!donos.includes(donoPainel)) donoPainel = "";
+    const chaveDonos = donos.join(",");
+    if (selDono.dataset.chave !== chaveDonos) {
+      selDono.replaceChildren(new Option("Todos", ""), ...donos.map((d) => new Option(d, d)));
+      selDono.dataset.chave = chaveDonos;
+    }
+    selDono.value = donoPainel;
+    document.querySelector("#campo-painel-mes").hidden = aba === "producao";
+  }
+  selMes.addEventListener("change", () => { mesPainel = selMes.value; desenharPainel(); });
+  selDono.addEventListener("change", () => { donoPainel = selDono.value; desenharPainel(); });
+
+  /* ---------- Abas (Comercial, Produção e as registradas) ---------- */
+  // Mostra o botão da aba (e o item do menu, se tiver) de cada aba registrada; cria o que faltar
+  function sincronizarAbas() {
+    Object.keys(window.painelAbas).forEach((nome) => {
+      if (ABAS_FIXAS.includes(nome) || !/^[a-z0-9-]+$/.test(nome)) return;
+      const registro = window.painelAbas[nome] || {};
+      let botaoAba = caixaAbas.querySelector(`.aba[data-aba="${nome}"]`);
+      if (!botaoAba) {
+        botaoAba = document.createElement("button");
+        botaoAba.type = "button";
+        botaoAba.className = "aba";
+        botaoAba.id = `aba-${nome}`;
+        botaoAba.dataset.aba = nome;
+        botaoAba.setAttribute("role", "tab");
+        botaoAba.setAttribute("aria-controls", `painel-${nome}`);
+        botaoAba.setAttribute("aria-selected", "false");
+        botaoAba.textContent = registro.titulo || nome[0].toUpperCase() + nome.slice(1);
+        caixaAbas.appendChild(botaoAba);
+      }
+      if (!telaPainel.querySelector(`[data-painel-aba="${nome}"]`)) {
+        const secao = document.createElement("section");
+        secao.className = "painel__aba";
+        secao.id = `painel-${nome}`;
+        secao.dataset.painelAba = nome;
+        secao.setAttribute("role", "tabpanel");
+        secao.setAttribute("aria-labelledby", `aba-${nome}`);
+        secao.hidden = true;
+        telaPainel.appendChild(secao);
+      }
+      botaoAba.hidden = false;
+      const item = document.querySelector(`.menu [data-tela="${nome}"]`);
+      if (item) item.hidden = false;
+    });
+  }
+  function mostrarAba(nome) {
+    aba = ehAba(nome) ? nome : "comercial";
+    caixaAbas.querySelectorAll(".aba").forEach((b) => {
+      const sim = b.dataset.aba === aba;
+      b.setAttribute("aria-selected", String(sim));
+      b.tabIndex = sim ? 0 : -1;
+    });
+    telaPainel.querySelectorAll("[data-painel-aba]").forEach((s) => { s.hidden = s.dataset.painelAba !== aba; });
+    document.querySelector("#campo-painel-mes").hidden = aba === "producao";
+    marcarMenu();
+  }
+  caixaAbas.addEventListener("click", (e) => {
+    const b = e.target.closest(".aba");
+    if (b) mostrarTela("painel", { aba: b.dataset.aba, rolar: false });
+  });
+  // Setas do teclado passam para a aba ao lado
+  caixaAbas.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const visiveis = [...caixaAbas.querySelectorAll(".aba:not([hidden])")];
+    const i = visiveis.findIndex((b) => b.dataset.aba === aba);
+    if (i < 0) return;
+    e.preventDefault();
+    const outra = visiveis[(i + (e.key === "ArrowRight" ? 1 : -1) + visiveis.length) % visiveis.length];
+    mostrarTela("painel", { aba: outra.dataset.aba, rolar: false });
+    outra.focus();
+  });
+
+  /* ---------- Saudação e resumo ---------- */
+  const FORMATO_DIA = new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+  function saudacao() {
+    const h = new Date().getHours();
+    return h >= 5 && h < 12 ? "Bom dia" : h >= 12 && h < 18 ? "Boa tarde" : "Boa noite";
+  }
+  function forte(conteudo) {
+    const b = document.createElement("strong");
+    b.textContent = conteudo;
+    return b;
+  }
+  function desenharCabeca(docs) {
+    document.querySelector("#painel-data").textContent = FORMATO_DIA.format(new Date());
+    const nome = primeiroNome(nomeUsuario);
+    document.querySelector("#painel-ola").textContent = `${saudacao()}${nome ? `, ${nome}` : ""}.`;
+    const resumo = document.querySelector("#painel-resumo");
+    if (!salvosCarregados) { resumo.textContent = "Carregando os números..."; return; }
+    if (aba === "comercial") {
+      const n = numerosDoMes(docs, mesPainel);
+      const atual = mesPainel === mesHoje();
+      const mesTexto = minuscula(rotuloMes(mesPainel));
+      if (!n.orc.qtd && !n.ped.qtd) { resumo.textContent = `Nenhum pedido ou orçamento em ${mesTexto}${atual ? " ainda" : ""}.`; return; }
+      resumo.replaceChildren(atual ? `Em ${mesTexto}, até agora: ` : `Em ${mesTexto}: `,
+        forte(plural(n.orc.qtd, "orçamento", "orçamentos")), ", ", forte(plural(n.ped.qtd, "pedido", "pedidos")),
+        " e ", forte(plural(n.conv.qtd, "orçamento convertido", "orçamentos convertidos")), ".");
+    } else if (aba === "producao") {
+      const [aProduzir, emProducao, prontos] = contarEtapas(docs);
+      resumo.replaceChildren("Agora: ", forte(`${aProduzir.contados.length} a produzir`), ", ",
+        forte(`${emProducao.contados.length} em produção`), " e ",
+        forte(plural(prontos.contados.length, "pronto", "prontos")), " para instalar.");
+    } else {
+      const registro = window.painelAbas[aba];
+      let t = "";
+      try { t = registro && typeof registro.resumo === "function" ? String(registro.resumo(docs, { mes: mesPainel, dono: donoPainel }) || "") : ""; } catch (e) { t = ""; }
+      resumo.textContent = t;
+    }
+  }
+
+  /* ---------- Cartões do mês ---------- */
+  const NS = "http://www.w3.org/2000/svg";
+  const FONTE = "Manrope, Arial, sans-serif";
+  const um = (v) => Math.round(v * 10) / 10;
+  function el(tag, attrs, pai) {
+    const e = document.createElementNS(NS, tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v));
+    if (pai) pai.appendChild(e);
+    return e;
+  }
+  function texto(conteudo, attrs, pai) {
+    const t = el("text", { "font-family": FONTE, ...attrs }, pai);
+    t.textContent = conteudo;
+    return t;
+  }
+  function icone(id) {
+    const s = el("svg", { class: "ico", "aria-hidden": "true" });
+    el("use", { href: `#${id}` }, s);
+    return s;
+  }
+  // Comparação com o mês anterior: "▲ 2 a mais que outubro"
+  function variacao(alvo, atual, anterior, mesAnterior) {
+    alvo.className = "variacao";
+    if (!salvosCarregados) return alvo.replaceChildren();
+    const dif = atual - anterior;
+    const nome = minuscula(rotuloMes(mesAnterior));
+    if (!dif) return alvo.replaceChildren(`igual a ${nome}`);
+    alvo.classList.add(dif > 0 ? "variacao--sobe" : "variacao--desce");
+    alvo.replaceChildren(icone(dif > 0 ? "i-subiu" : "i-desceu"), `${Math.abs(dif)} a ${dif > 0 ? "mais" : "menos"} que ${nome}`);
+  }
+  // Anel com a porcentagem de orçamentos convertidos
+  function anel(pct) {
+    const s = el("svg", { viewBox: "0 0 44 44", width: 44, height: 44, "aria-hidden": "true" });
+    const r = 18, volta = 2 * Math.PI * r;
+    el("circle", { cx: 22, cy: 22, r, fill: "none", stroke: "#E1F0F8", "stroke-width": 5 }, s);
+    if (pct > 0) {
+      el("circle", {
+        cx: 22, cy: 22, r, fill: "none", stroke: "#0B3954", "stroke-width": 5, "stroke-linecap": "round",
+        "stroke-dasharray": `${um((volta * Math.min(pct, 100)) / 100)} ${um(volta)}`, transform: "rotate(-90 22 22)",
+      }, s);
+    }
+    texto(`${pct}%`, { x: 22, y: 25.6, "text-anchor": "middle", "font-size": pct >= 100 ? 9 : 10.5, "font-weight": 800, fill: "#1C2328" }, s);
+    return s;
+  }
+  function desenharCartoes(docs) {
+    const n = numerosDoMes(docs, mesPainel);
+    const anterior = somarMes(mesPainel, -1);
+    const a = numerosDoMes(docs, anterior);
+    const pronto = salvosCarregados;
+    const por = (id, t) => { document.querySelector(id).textContent = t; };
+    por("#kpi-ped-valor", pronto ? reais.format(n.ped.valor) : "-");
+    por("#kpi-ped-qtd", pronto ? plural(n.ped.qtd, "pedido", "pedidos") : "-");
+    variacao(document.querySelector("#kpi-ped-var"), n.ped.qtd, a.ped.qtd, anterior);
+    por("#kpi-orc-valor", pronto ? reais.format(n.orc.valor) : "-");
+    por("#kpi-orc-qtd", pronto ? plural(n.orc.qtd, "orçamento", "orçamentos") : "-");
+    variacao(document.querySelector("#kpi-orc-var"), n.orc.qtd, a.orc.qtd, anterior);
+    const pct = n.orc.qtd ? Math.round((n.conv.qtd / n.orc.qtd) * 100) : 0;
+    por("#kpi-conv-qtd", pronto ? String(n.conv.qtd) : "-");
+    por("#kpi-conv-sub", !pronto ? "Orçamentos aprovados" : !n.orc.qtd ? "Nenhum orçamento no mês"
+      : `de ${plural(n.orc.qtd, "orçamento", "orçamentos")} (${pct}%) · ${reais.format(n.conv.valor)}`);
+    document.querySelector("#kpi-conv-anel").replaceChildren(anel(pronto ? pct : 0));
+    document.querySelectorAll(".kpi[data-lista]").forEach((k) => k.setAttribute("aria-expanded", String(k.dataset.lista === listaMes)));
+  }
+  // Clicar num cartão abre (ou fecha) a lista do mês logo abaixo
+  document.querySelectorAll(".kpi[data-lista]").forEach((k) => k.addEventListener("click", () => {
+    const abrir = listaMes !== k.dataset.lista;
+    listaMes = abrir ? k.dataset.lista : "";
+    desenharPainel();
+    if (abrir) caixaListaMes.scrollIntoView({ block: telaEstreita.matches ? "start" : "nearest" });
+  }));
+
+  /* ---------- Lista do mês ---------- */
+  const NOMES_LISTA = {
+    ped: { titulo: "Pedidos do mês", um: "pedido", varios: "pedidos", vazio: "Nenhum pedido", tipo: "Pedido" },
+    orc: { titulo: "Orçamentos do mês", um: "orçamento", varios: "orçamentos", vazio: "Nenhum orçamento", tipo: "Orçamento" },
+    conv: { titulo: "Orçamentos convertidos do mês", um: "orçamento convertido", varios: "orçamentos convertidos", vazio: "Nenhum orçamento convertido", tipo: "Orçamento" },
+  };
+  caixaListaMes.querySelectorAll("[data-lista-tipo]").forEach((c) => c.addEventListener("click", () => {
+    listaMes = c.dataset.listaTipo;
+    desenharPainel();
+  }));
+  document.querySelector("#lista-mes-fechar").addEventListener("click", () => {
+    const cartao = document.querySelector(`.kpi[data-lista="${listaMes}"]`);
+    listaMes = "";
+    desenharPainel();
+    if (cartao) cartao.focus();
+  });
+  document.querySelector("#lista-mes-todos").addEventListener("click", () => {
+    abrirListaCom({ tipo: (NOMES_LISTA[listaMes] || NOMES_LISTA.orc).tipo, mes: mesPainel });
+  });
+  function desenharListaMes(docs) {
+    caixaListaMes.hidden = !listaMes;
+    if (!listaMes) return;
+    const nomes = NOMES_LISTA[listaMes];
+    const lista = docsDaLista(docs, mesPainel, listaMes)
+      .sort((a, b) => dataDoc(b).localeCompare(dataDoc(a)) || String(b.numero || "").localeCompare(String(a.numero || "")));
+    const mesTexto = nomeMes(mesPainel);
+    document.querySelector("#lista-mes-olho").textContent = mesTexto;
+    document.querySelector("#lista-mes-titulo").textContent = nomes.titulo;
+    document.querySelector("#lista-mes-resumo").textContent = !salvosCarregados ? "Carregando..."
+      : lista.length ? `${plural(lista.length, nomes.um, nomes.varios)} · ${reais.format(somaTotais(lista))}` : "";
+    caixaListaMes.querySelectorAll("[data-lista-tipo]").forEach((c) => {
+      c.setAttribute("aria-pressed", String(c.dataset.listaTipo === listaMes));
+      c.querySelector("b").textContent = salvosCarregados ? String(docsDaLista(docs, mesPainel, c.dataset.listaTipo).length) : "-";
+    });
+    const todos = document.querySelector("#lista-mes-todos");
+    todos.textContent = listaMes === "ped" ? "Ver estes pedidos em Orçamentos" : "Ver os orçamentos do mês em Orçamentos";
+    todos.hidden = !salvosCarregados || !lista.length;
+    const ul = document.querySelector("#lista-mes-itens");
+    if (!salvosCarregados) return ul.replaceChildren(itemVazio("Carregando..."));
+    if (!lista.length) return ul.replaceChildren(itemVazio(`${nomes.vazio} em ${minuscula(mesTexto)}.`));
+    ul.replaceChildren(...lista.map((o) => {
+      const li = document.createElement("li");
+      const data = document.createElement("span");
+      data.className = "docs__data";
+      data.textContent = o.data ? dataBR(o.data).slice(0, 5) : "";
+      const tag = etiquetaDoc(o);
+      tag.classList.add("docs__tag");
+      const cliente = document.createElement("span");
+      cliente.className = "docs__cliente";
+      cliente.textContent = o.cliente || "sem nome";
+      const info = [o.bairro, o.dono && o.dono !== usuarioAtual ? `feito por ${o.dono}` : ""].filter(Boolean).join(" · ");
+      if (info) {
+        const small = document.createElement("small");
+        small.textContent = info;
+        cliente.appendChild(small);
+      }
+      const valor = document.createElement("span");
+      valor.className = "docs__valor";
+      valor.textContent = reais.format(o.total || 0);
+      li.append(data, tag, cliente, etiquetaStatus(o.status), valor, botao("Abrir", "btn btn--linha docs__abrir", () => abrirSalvo(o.id, o.total)));
+      return li;
+    }));
+  }
+
+  /* ---------- Gráfico do ano: colunas por mês ----------
+     Coluna azul = orçamentos (a parte escura embaixo são os convertidos); coluna laranja = pedidos.
+     Cores validadas: azul-claro + marinho (mesmo tom, claro -> escuro) e azul da Cortinas Nordeste. */
+  const SERIES = [
+    { chave: "orc", nome: "Orçamentos", cor: "#93C9E6", um: "orçamento", varios: "orçamentos" },
+    { chave: "conv", nome: "Convertidos", cor: "#0B3954", um: "convertido", varios: "convertidos" },
+    { chave: "ped", nome: "Pedidos", cor: "#0A8FCF", um: "pedido", varios: "pedidos" },
+  ];
+  const MESES_CURTOS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  const medidor = document.createElement("canvas").getContext("2d");
+  function larguraTexto(t, fonte) {
+    medidor.font = fonte;
+    return medidor.measureText(t).width;
+  }
+  function paragrafo(classe, conteudo) {
+    const p = document.createElement("p");
+    p.className = classe;
+    p.textContent = conteudo;
+    return p;
+  }
+  // Eixo com números redondos (no máximo 5 faixas)
+  function escala(maior) {
+    const passos = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+    const passo = passos.find((p) => Math.ceil(maior / p) <= 5) || 10000;
+    const topo = Math.max(passo, Math.ceil(maior / passo) * passo);
+    const marcas = [];
+    for (let v = 0; v <= topo; v += passo) marcas.push(v);
+    return { topo, marcas };
+  }
+  // Coluna com os cantos de cima arredondados (a base fica reta, no zero)
+  function caminhoColuna(x0, y0, w, h, r) {
+    if (h <= 0.5) return "";
+    r = Math.max(0, Math.min(r, w / 2, h));
+    return `M${um(x0)},${um(y0 + h)}V${um(y0 + r)}Q${um(x0)},${um(y0)} ${um(x0 + r)},${um(y0)}` +
+      `H${um(x0 + w - r)}Q${um(x0 + w)},${um(y0)} ${um(x0 + w)},${um(y0 + r)}V${um(y0 + h)}Z`;
+  }
+
+  function desenharGrafico(docs) {
+    const ano = Number(mesPainel.slice(0, 4));
+    const sel = Number(mesPainel.slice(5, 7)) - 1;
+    const dados = MESES_CURTOS.map((_, i) => numerosDoMes(docs, `${ano}-${doisDigitos(i + 1)}`));
+    const atual = mesHoje();
+    const anoHoje = Number(atual.slice(0, 4));
+    const ultimoComDados = dados.reduce((u, d, i) => (d.ped.qtd || d.orc.qtd ? i : u), -1);
+    // Ano de hoje: até o mês atual (os meses que ainda não chegaram ficam vazios)
+    const ate = ano < anoHoje ? 11 : ano === anoHoje ? Math.max(Number(atual.slice(5, 7)) - 1, ultimoComDados) : ultimoComDados;
+    grafico = { ano, dados, ate, sel };
+    document.querySelector("#grafico-titulo").textContent = `Pedidos e orçamentos em ${ano}`;
+    areaGrafico.hidden = verTabela;
+    caixaTabela.hidden = !verTabela;
+    botaoBaixar.hidden = verTabela;
+    if (verTabela) return desenharTabela();
+    if (!salvosCarregados) { areaGrafico.replaceChildren(paragrafo("grafico__vazio", "Carregando os números...")); return; }
+
+    const tinhaFoco = areaGrafico.contains(document.activeElement);
+    const W = Math.max(300, Math.round(areaGrafico.clientWidth || 0));
+    larguraGrafico = W;
+    const pequeno = W < 620;
+    const H = pequeno ? 260 : 320;
+    const M = { e: pequeno ? 28 : 40, d: pequeno ? 4 : 12, t: 26, b: 32 };
+    const pw = W - M.e - M.d, ph = H - M.t - M.b, passo = pw / 12;
+    const x = (i) => M.e + passo * (i + 0.5);
+    const visiveis = dados.slice(0, ate + 1);
+    const maior = Math.max(4, ...visiveis.flatMap((d) => [d.ped.qtd, d.orc.qtd]));
+    const { topo, marcas } = escala(maior);
+    const y = (v) => M.t + ph - (v / topo) * ph;
+    const base = y(0);
+    // Largura das colunas e o vão entre a azul e a laranja de cada mês
+    const larg = Math.max(5, Math.min(22, passo * 0.3));
+    const vao = Math.max(2, Math.min(5, passo * 0.07));
+    const xOrc = (i) => x(i) - vao / 2 - larg;
+    const xPed = (i) => x(i) + vao / 2;
+
+    const s = el("svg", {
+      xmlns: NS, width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", tabindex: "0",
+      "aria-label": `Gráfico de colunas com a quantidade de orçamentos (e quantos foram convertidos) e de pedidos por mês em ${ano}. ` +
+        `${nomeMes(mesPainel)}: ${dados[sel].orc.qtd} orçamentos, ${dados[sel].conv.qtd} convertidos e ${dados[sel].ped.qtd} pedidos. Use as setas para mudar o mês.`,
+    });
+    // Faixa areia no mês escolhido
+    el("rect", { x: um(x(sel) - passo / 2 + 2), y: M.t - 20, width: um(Math.max(4, passo - 4)), height: ph + 20 + M.b - 4, rx: 12, fill: "#F2F5F7" }, s);
+    // Grade e números do eixo
+    marcas.forEach((v) => {
+      el("line", { x1: M.e, x2: W - M.d, y1: um(y(v)), y2: um(y(v)), stroke: v ? "#E6ECF0" : "#C3CFD7", "stroke-width": 1 }, s);
+      texto(String(v), { x: M.e - 8, y: um(y(v)) + 4, "text-anchor": "end", "font-size": 11, fill: "#4d5551" }, s);
+    });
+    // Nome dos meses (no celular bem estreito, só a inicial)
+    MESES_CURTOS.forEach((nome, i) => {
+      texto(passo < 30 ? nome[0] : nome, {
+        x: um(x(i)), y: H - 10, "text-anchor": "middle", "font-size": 11.5,
+        "font-weight": i === sel ? 800 : 600, fill: i === sel ? "#0B3954" : "#4F585D",
+      }, s);
+    });
+    visiveis.forEach((d, i) => {
+      // Orçamentos: convertidos (marinho) embaixo e o resto (azul claro) em cima, com 2px de vão
+      const conv = Math.min(d.conv.qtd, d.orc.qtd);
+      if (conv > 0) el("path", { d: caminhoColuna(xOrc(i), y(conv), larg, base - y(conv), d.orc.qtd > conv ? 0 : 4), fill: SERIES[1].cor }, s);
+      if (d.orc.qtd > conv) {
+        const fundo = conv > 0 ? y(conv) - 2 : base;
+        el("path", { d: caminhoColuna(xOrc(i), y(d.orc.qtd), larg, fundo - y(d.orc.qtd), 4), fill: SERIES[0].cor }, s);
+      }
+      if (d.ped.qtd > 0) el("path", { d: caminhoColuna(xPed(i), y(d.ped.qtd), larg, base - y(d.ped.qtd), 4), fill: SERIES[2].cor }, s);
+    });
+    if (sel <= ate) numerosDoMesNoGrafico(s, dados[sel], { cx: x(sel), xo: xOrc(sel) + larg / 2, xp: xPed(sel) + larg / 2, y, base, larg });
+    // Linha que acompanha o mouse e área de toque (não vão para a imagem baixada)
+    const guia = el("rect", { x: 0, y: M.t - 20, width: um(Math.max(4, passo - 4)), height: ph + 20 + M.b - 4, rx: 12, fill: "none", stroke: "#C3CFD7", "stroke-width": 1.5, visibility: "hidden", "data-sem-imagem": "1" }, s);
+    const toque = el("rect", { x: M.e, y: 0, width: pw, height: H, fill: "transparent", "data-sem-imagem": "1", style: "cursor:pointer" }, s);
+    const balao = document.createElement("div");
+    balao.className = "grafico__balao";
+    balao.hidden = true;
+
+    const mostrarBalao = (i) => {
+      if (i > ate) return esconderBalao();
+      guia.setAttribute("x", um(x(i) - passo / 2 + 2));
+      guia.setAttribute("visibility", i === sel ? "hidden" : "visible");
+      const titulo = document.createElement("p");
+      titulo.textContent = nomeMes(`${ano}-${doisDigitos(i + 1)}`);
+      const lista = document.createElement("ul");
+      SERIES.forEach((serie) => {
+        const n = dados[i][serie.chave];
+        const li = document.createElement("li");
+        const marca = document.createElement("i");
+        marca.style.setProperty("--c", serie.cor);
+        const qtd = document.createElement("strong");
+        qtd.textContent = `${n.qtd} ${n.qtd === 1 ? serie.um : serie.varios}`;
+        const valor = document.createElement("span");
+        valor.textContent = reais.format(n.valor);
+        li.append(marca, qtd, valor);
+        lista.appendChild(li);
+      });
+      balao.replaceChildren(titulo, lista);
+      balao.hidden = false;
+      const proporcao = areaGrafico.clientWidth / W;
+      let esquerda = (x(i) + passo / 2) * proporcao + 8;
+      if (esquerda + balao.offsetWidth > areaGrafico.clientWidth) esquerda = (x(i) - passo / 2) * proporcao - 8 - balao.offsetWidth;
+      balao.style.left = `${Math.max(0, esquerda)}px`;
+      balao.style.top = `${M.t}px`;
+    };
+    const esconderBalao = () => { balao.hidden = true; guia.setAttribute("visibility", "hidden"); };
+    const indice = (ev) => {
+      const r = s.getBoundingClientRect();
+      const px = (ev.clientX - r.left) * (W / r.width);
+      return Math.min(11, Math.max(0, Math.floor((px - M.e) / passo)));
+    };
+    toque.addEventListener("pointermove", (ev) => mostrarBalao(indice(ev)));
+    toque.addEventListener("pointerleave", esconderBalao);
+    // Clicar (ou tocar) num mês: os cartões (e a lista aberta) passam a mostrar aquele mês
+    toque.addEventListener("click", (ev) => {
+      const i = indice(ev);
+      if (i <= ate) { mesPainel = `${ano}-${doisDigitos(i + 1)}`; desenharPainel(); }
+    });
+    s.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      ev.preventDefault();
+      const alvo = somarMes(mesPainel, ev.key === "ArrowLeft" ? -1 : 1);
+      if (mesesPainel.includes(alvo)) { mesPainel = alvo; desenharPainel(); }
+    });
+    s.addEventListener("focus", () => mostrarBalao(sel));
+    s.addEventListener("blur", esconderBalao);
+    areaGrafico.replaceChildren(s, balao);
+    if (tinhaFoco) s.focus();
+  }
+
+  // Números do mês escolhido em cima das colunas (e os convertidos dentro da parte escura, se couber)
+  function numerosDoMesNoGrafico(s, d, { cx, xo, xp, y, base, larg }) {
+    const fonte = `800 12px ${FONTE}`;
+    const to = String(d.orc.qtd), tp = String(d.ped.qtd);
+    let yo = y(d.orc.qtd) - 7, yp = y(d.ped.qtd) - 7;
+    let ancoraO = "middle", ancoraP = "middle", xO = xo, xP = xp;
+    const wo = larguraTexto(to, fonte), wp = larguraTexto(tp, fonte);
+    // Muito perto um do outro: afasta para os lados (azul para a esquerda, laranja para a direita)
+    if (Math.abs(yo - yp) < 14 && wo / 2 + wp / 2 + 3 > xp - xo) { ancoraO = "end"; ancoraP = "start"; xO = cx - 2; xP = cx + 2; }
+    texto(to, { x: um(xO), y: um(yo), "text-anchor": ancoraO, "font-size": 12, "font-weight": 800, fill: "#1C2328" }, s);
+    texto(tp, { x: um(xP), y: um(yp), "text-anchor": ancoraP, "font-size": 12, "font-weight": 800, fill: "#1C2328" }, s);
+    const hConv = base - y(Math.min(d.conv.qtd, d.orc.qtd));
+    if (d.conv.qtd && hConv >= 18 && larg >= 15) {
+      texto(String(d.conv.qtd), { x: um(xo), y: um(base - hConv / 2 + 4), "text-anchor": "middle", "font-size": 11, "font-weight": 800, fill: "#ffffff" }, s);
+    }
+  }
+
+  // Ver os mesmos números em tabela
+  function desenharTabela() {
+    const { ano, dados, ate, sel } = grafico;
+    if (!salvosCarregados) { caixaTabela.replaceChildren(paragrafo("grafico__vazio", "Carregando os números...")); return; }
+    if (ate < 0) { caixaTabela.replaceChildren(paragrafo("grafico__vazio", `Nenhum pedido ou orçamento em ${ano}.`)); return; }
+    const tabela = document.createElement("table");
+    const cab = tabela.createTHead().insertRow();
+    ["Mês", ...SERIES.map((serie) => serie.nome)].forEach((t) => {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = t;
+      cab.appendChild(th);
+    });
+    const celula = (linha, n) => {
+      const td = linha.insertCell();
+      td.append(String(n.qtd));
+      const valor = document.createElement("small");
+      valor.textContent = reais.format(n.valor);
+      td.appendChild(valor);
+    };
+    const corpo = tabela.createTBody();
+    const soma = { ped: { qtd: 0, valor: 0 }, orc: { qtd: 0, valor: 0 }, conv: { qtd: 0, valor: 0 } };
+    dados.slice(0, ate + 1).forEach((d, i) => {
+      const linha = corpo.insertRow();
+      if (i === sel) linha.className = "is-mes";
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = nomeMes(`${ano}-${doisDigitos(i + 1)}`).replace(/ de \d{4}$/, "");
+      linha.appendChild(th);
+      SERIES.forEach((serie) => {
+        celula(linha, d[serie.chave]);
+        soma[serie.chave].qtd += d[serie.chave].qtd;
+        soma[serie.chave].valor += d[serie.chave].valor;
+      });
+    });
+    const rodape = tabela.createTFoot().insertRow();
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = `Total de ${ano}`;
+    rodape.appendChild(th);
+    SERIES.forEach((serie) => celula(rodape, soma[serie.chave]));
+    caixaTabela.replaceChildren(tabela);
+  }
+  botaoTabela.addEventListener("click", () => {
+    verTabela = !verTabela;
+    botaoTabela.setAttribute("aria-pressed", String(verTabela));
+    botaoTabela.querySelector("span").textContent = verTabela ? "Ver gráfico" : "Ver tabela";
+    botaoTabela.querySelector("use").setAttribute("href", verTabela ? "#i-grafico" : "#i-tabela");
+    desenharPainel();
+  });
+
+  // Baixa o gráfico como imagem (PNG), com título e legenda
+  async function baixarGrafico() {
+    const atual = areaGrafico.querySelector("svg");
+    if (!atual || !grafico) return;
+    const W = Number(atual.getAttribute("width")), H = Number(atual.getAttribute("height"));
+    const TOPO = 70;
+    const img = el("svg", { xmlns: NS, width: W, height: H + TOPO, viewBox: `0 0 ${W} ${H + TOPO}` });
+    el("rect", { width: W, height: H + TOPO, fill: "#ffffff" }, img);
+    texto(`Pedidos e orçamentos em ${grafico.ano} · Cortinas Nordeste`, { x: 16, y: 26, "font-size": 15, "font-weight": 800, fill: "#1C2328" }, img);
+    let lx = 16;
+    SERIES.forEach((serie) => {
+      el("rect", { x: lx, y: 46, width: 12, height: 12, rx: 3, fill: serie.cor }, img);
+      texto(serie.nome, { x: lx + 18, y: 56, "font-size": 12, "font-weight": 600, fill: "#4d5551" }, img);
+      lx += 18 + larguraTexto(serie.nome, `600 12px ${FONTE}`) + 20;
+    });
+    const g = el("g", { transform: `translate(0 ${TOPO})` }, img);
+    [...atual.children].forEach((n) => { if (!n.hasAttribute("data-sem-imagem")) g.appendChild(n.cloneNode(true)); });
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(img)], { type: "image/svg+xml;charset=utf-8" }));
+    try {
+      const imagem = new Image();
+      await new Promise((ok, falha) => { imagem.onload = ok; imagem.onerror = falha; imagem.src = url; });
+      const c = document.createElement("canvas");
+      c.width = W * 2;
+      c.height = (H + TOPO) * 2;
+      const ctx = c.getContext("2d");
+      ctx.scale(2, 2);
+      ctx.drawImage(imagem, 0, 0);
+      const link = document.createElement("a");
+      link.download = `grafico-pedidos-orcamentos-${grafico.ano}.png`;
+      link.href = c.toDataURL("image/png");
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (e) {
+      avisoTela("Não foi possível gerar a imagem do gráfico neste navegador.");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  botaoBaixar.addEventListener("click", baixarGrafico);
+  // A largura da tela mudou (girou o celular, recolheu o menu...): redesenha o gráfico
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => {
+      const w = Math.round(areaGrafico.clientWidth);
+      if (w && Math.abs(w - larguraGrafico) > 1 && telaAtual === "painel" && aba === "comercial" && !verTabela) desenharGrafico(docsDoPainel());
+    }).observe(areaGrafico);
+  }
+
+  /* ---------- Últimos orçamentos e pedidos ---------- */
+  function etiquetaDoc(o) {
+    const e = document.createElement("span");
+    e.className = `salvos__tipo${o.tipo === "Pedido" ? " salvos__tipo--pedido" : ""}`;
+    e.textContent = RE_NUMERO.test(o.numero || "") ? o.numero : `${o.tipo || "Orçamento"} nº ${o.numero || "-"}`;
+    return e;
+  }
+  const CLASSE_STATUS = { "Aprovado": "aprovado", "Em produção": "producao", "Pronto": "pronto", "Instalado": "instalado", "Perdido": "perdido" };
+  function etiquetaStatus(status) {
+    const e = document.createElement("span");
+    e.className = `status-tag${CLASSE_STATUS[status] ? ` status-tag--${CLASSE_STATUS[status]}` : ""}`;
+    e.textContent = !status || status === "Orçamento" ? "Em aberto" : status;
+    return e;
+  }
+  function botao(conteudo, classe, acao) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = classe;
+    b.textContent = conteudo;
+    b.addEventListener("click", acao);
+    return b;
+  }
+  function itemVazio(conteudo) {
+    const li = document.createElement("li");
+    li.className = "vazio";
+    li.textContent = conteudo;
+    return li;
+  }
+  function desenharUltimos(docs) {
+    const ul = document.querySelector("#ultimos");
+    if (!salvosCarregados) return ul.replaceChildren(itemVazio("Carregando..."));
+    const lista = docs.slice().sort((a, b) => String(b.atualizado).localeCompare(String(a.atualizado))).slice(0, 6);
+    if (!lista.length) return ul.replaceChildren(itemVazio('Nenhum orçamento salvo ainda. Comece pelo botão "Novo orçamento".'));
+    ul.replaceChildren(...lista.map((o) => {
+      const li = document.createElement("li");
+      const cliente = document.createElement("span");
+      cliente.className = "docs__cliente";
+      cliente.textContent = o.cliente || "sem nome";
+      const info = document.createElement("small");
+      info.append([o.bairro, o.data ? `de ${dataBR(o.data)}` : ""].filter(Boolean).join(" · "), " ", etiquetaStatus(o.status));
+      cliente.appendChild(info);
+      const valor = document.createElement("span");
+      valor.className = "docs__valor";
+      valor.textContent = reais.format(o.total || 0);
+      const abrir = botao("Abrir", "btn btn--linha docs__abrir", () => abrirSalvo(o.id, o.total));
+      const etiqueta = etiquetaDoc(o);
+      etiqueta.classList.add("docs__tag");
+      li.append(etiqueta, cliente, valor, abrir);
+      return li;
+    }));
+  }
+
+  /* ---------- Produção: pedidos por etapa ---------- */
+  const ETAPAS = [
+    { nome: "A produzir", classe: "etapa-1", status: "Aprovado", tem: (o) => o.status === "Aprovado" || (o.tipo === "Pedido" && (!o.status || o.status === "Orçamento")) },
+    { nome: "Em produção", classe: "etapa-2", status: "Em produção", tem: (o) => o.status === "Em produção" },
+    { nome: "Pronto para instalar", classe: "etapa-3", status: "Pronto", tem: (o) => o.status === "Pronto" },
+    { nome: "Instalados", classe: "etapa-4", status: "Instalado", tem: (o) => o.status === "Instalado", recentes: true },
+  ];
+  // Pedidos de cada etapa. "contados" é o que entra nos números (Instalados: só os dos últimos 30 dias)
+  function contarEtapas(docs) {
+    const desde30 = Date.now() - 30 * 864e5;
+    return ETAPAS.map((e) => {
+      const lista = docs.filter(e.tem);
+      // Instalados: os mais recentes primeiro; nas outras etapas, o mais antigo (mais urgente) primeiro
+      if (e.recentes) lista.sort((a, b) => String(b.atualizado).localeCompare(String(a.atualizado)));
+      else lista.sort((a, b) => dataDoc(a).localeCompare(dataDoc(b)));
+      const contados = e.recentes ? lista.filter((o) => Date.parse(o.atualizado) >= desde30) : lista;
+      return { ...e, lista, contados, soma: somaTotais(contados) };
+    });
+  }
+  // Produção agora (no Comercial): quantos pedidos em cada etapa; clicar abre a aba Produção
+  function desenharAgora(docs) {
+    const ul = document.querySelector("#producao-agora");
+    if (!salvosCarregados) return ul.replaceChildren(itemVazio("Carregando..."));
+    const etapas = contarEtapas(docs);
+    const maior = Math.max(1, ...etapas.map((e) => e.contados.length));
+    ul.replaceChildren(...etapas.map((e) => {
+      const n = e.contados.length;
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = e.classe;
+      const nome = document.createElement("span");
+      nome.className = "agora__nome";
+      nome.textContent = e.recentes ? `${e.nome} (30 dias)` : e.nome;
+      const qtd = document.createElement("span");
+      qtd.className = "agora__qtd";
+      qtd.textContent = String(n);
+      const barra = document.createElement("span");
+      barra.className = "agora__barra";
+      barra.setAttribute("aria-hidden", "true");
+      if (n) {
+        const i = document.createElement("i");
+        i.style.width = `${Math.round((n / maior) * 100)}%`;
+        barra.appendChild(i);
+      }
+      const valor = document.createElement("span");
+      valor.className = "agora__valor";
+      valor.textContent = n ? reais.format(e.soma) : e.recentes ? "Nada instalado nos últimos 30 dias" : "Nada nesta etapa";
+      b.append(nome, qtd, barra, valor);
+      b.title = "Abrir a produção";
+      b.addEventListener("click", () => mostrarTela("painel", { aba: "producao" }));
+      li.appendChild(b);
+      return li;
+    }));
+  }
+  // Quantos aparecem em cada etapa antes do "Mostrar mais" (no celular, menos)
+  const etapasAbertas = new Set();
+  function ficha(o) {
+    const li = document.createElement("li");
+    li.className = "ficha";
+    const topo = document.createElement("div");
+    topo.className = "ficha__topo";
+    const valor = document.createElement("span");
+    valor.className = "ficha__valor";
+    valor.textContent = reais.format(o.total || 0);
+    topo.append(etiquetaDoc(o), valor);
+    const cliente = document.createElement("span");
+    cliente.className = "ficha__cliente";
+    cliente.textContent = o.cliente || "sem nome";
+    const info = document.createElement("span");
+    info.className = "ficha__info";
+    info.textContent = [o.bairro, o.data ? `de ${dataBR(o.data)}` : "", o.dono && o.dono !== usuarioAtual ? `feito por ${o.dono}` : ""].filter(Boolean).join(" · ");
+    const acoes = document.createElement("div");
+    acoes.className = "ficha__acoes";
+    const sel = document.createElement("select");
+    sel.setAttribute("aria-label", `Status de ${o.numero || ""} (${o.cliente || "sem nome"})`);
+    STATUS.forEach((s) => sel.appendChild(new Option(s === "Orçamento" ? "Em aberto" : s, s, false, s === (o.status || "Orçamento"))));
+    sel.addEventListener("change", async () => {
+      sel.disabled = true;
+      const res = await mudarStatus(o, sel.value);
+      avisoTela(res.ok ? `Nº ${o.numero}: status "${sel.value}".` : res.erro || "Não deu certo, tente de novo.", res.ok);
+      desenharPainel();
+    });
+    acoes.append(sel, botao("Abrir", "btn btn--linha", () => abrirSalvo(o.id, o.total)));
+    li.append(topo, cliente, info, acoes);
+    return li;
+  }
+  function desenharProducao(docs) {
+    const caixaKpis = document.querySelector("#kpis-producao");
+    const quadro = document.querySelector("#quadro-producao");
+    if (!salvosCarregados) {
+      caixaKpis.replaceChildren();
+      quadro.replaceChildren(paragrafo("grafico__vazio", "Carregando..."));
+      return;
+    }
+    const maxFichas = telaEstreita.matches ? 4 : 8;
+    const cartoes = [], colunas = [];
+    contarEtapas(docs).forEach((e) => {
+      const { lista, contados, soma } = e;
+      const cartao = document.createElement("article");
+      cartao.className = `kpi kpi--etapa ${e.classe}`;
+      const topo = document.createElement("div");
+      topo.className = "kpi__topo";
+      const h2 = document.createElement("h2");
+      h2.textContent = e.nome;
+      topo.appendChild(h2);
+      if (e.recentes) {
+        const p = document.createElement("span");
+        p.className = "kpi__mes";
+        p.textContent = "30 dias";
+        topo.appendChild(p);
+      }
+      const valor = document.createElement("strong");
+      valor.className = "kpi__valor";
+      valor.textContent = String(contados.length);
+      const sub = document.createElement("span");
+      sub.className = "kpi__sub";
+      sub.textContent = reais.format(soma);
+      cartao.append(topo, valor, sub);
+      cartoes.push(cartao);
+
+      const coluna = document.createElement("section");
+      coluna.className = `coluna ${e.classe}`;
+      coluna.setAttribute("aria-label", e.nome);
+      const cab = document.createElement("div");
+      cab.className = "coluna__topo";
+      const h3 = document.createElement("h3");
+      h3.textContent = e.nome;
+      const qtd = document.createElement("span");
+      qtd.className = "coluna__qtd";
+      qtd.textContent = String(contados.length);
+      cab.append(h3, qtd);
+      const somaTxt = paragrafo("coluna__soma", contados.length
+        ? reais.format(soma) + (e.recentes ? " · últimos 30 dias" : "")
+        : e.recentes ? "Nada instalado nos últimos 30 dias" : "Nada nesta etapa");
+      const ul = document.createElement("ul");
+      ul.className = "coluna__lista";
+      const aberta = etapasAbertas.has(e.nome);
+      (aberta ? contados : contados.slice(0, maxFichas)).forEach((o) => ul.appendChild(ficha(o)));
+      if (!contados.length) ul.appendChild(itemVazio("Nenhum pedido aqui agora."));
+      coluna.append(cab, somaTxt, ul);
+      if (contados.length > maxFichas) {
+        coluna.appendChild(botao(aberta ? "Mostrar menos" : `Mostrar mais ${contados.length - maxFichas}`, "link-botao", () => {
+          if (aberta) etapasAbertas.delete(e.nome); else etapasAbertas.add(e.nome);
+          desenharPainel();
+        }));
+      }
+      if (e.recentes && lista.length > contados.length) {
+        coluna.appendChild(botao(`Ver todos os instalados (${lista.length})`, "link-botao", () => abrirListaCom({ status: e.status })));
+      }
+      colunas.push(coluna);
+    });
+    caixaKpis.replaceChildren(...cartoes);
+    quadro.replaceChildren(...colunas);
+  }
+
+  /* ---------- Clientes ---------- */
+  const MAX_CLIENTES = 80;
+  buscaClientesTela.addEventListener("input", () => desenharClientes());
+  function desenharClientes() {
+    if (telaAtual !== "clientes") return;
+    const ul = document.querySelector("#lista-clientes-tela");
+    const resumo = document.querySelector("#clientes-resumo");
+    if (!salvosCarregados) return ul.replaceChildren(itemVazio("Carregando..."));
+    const palavras = semAcento(buscaClientesTela.value).split(" ").filter(Boolean);
+    const achados = clientes.filter((c) => palavras.every((p) => semAcento(`${c.nome} ${c.bairro}`).includes(p)));
+    resumo.textContent = !clientes.length ? "Todo cliente de um orçamento ou pedido salvo entra aqui."
+      : palavras.length ? `${achados.length} de ${clientes.length} clientes`
+        : `${clientes.length} ${clientes.length === 1 ? "cliente" : "clientes"}, em ordem alfabética. Todo cliente de um orçamento ou pedido salvo entra aqui.`;
+    if (!achados.length) {
+      return ul.replaceChildren(itemVazio(clientes.length ? "Nenhum cliente com esse nome ou bairro." : 'Nenhum cliente ainda. Salve um orçamento e ele aparece aqui.'));
+    }
+    const itens = achados.slice(0, MAX_CLIENTES).map((c) => {
+      const li = document.createElement("li");
+      const nome = document.createElement("span");
+      nome.className = "clientes__nome";
+      nome.textContent = c.nome;
+      const valor = document.createElement("span");
+      valor.className = "clientes__valor";
+      valor.textContent = reais.format(c.total || 0);
+      const info = document.createElement("span");
+      info.className = "clientes__info";
+      info.textContent = [c.bairro, `${c.qtd} ${c.qtd === 1 ? "documento" : "documentos"}`, c.ultima ? `último de ${dataBR(c.ultima)}` : ""].filter(Boolean).join(" · ");
+      const acoes = document.createElement("div");
+      acoes.className = "clientes__acoes";
+      acoes.append(
+        botao("Novo orçamento", "btn btn--primario", () => novoParaCliente(c)),
+        botao("Ver documentos", "btn btn--linha", () => abrirListaCom({ busca: c.nome })),
+      );
+      li.append(nome, valor, info, acoes);
+      return li;
+    });
+    if (achados.length > MAX_CLIENTES) {
+      const mais = document.createElement("li");
+      mais.className = "clientes__mais";
+      mais.textContent = `Mostrando ${MAX_CLIENTES} de ${achados.length}. Use a busca para achar os outros.`;
+      itens.push(mais);
+    }
+    ul.replaceChildren(...itens);
+  }
+  // Começa um orçamento novo já com os dados do cliente (o que estava na tela é salvo antes)
+  async function novoParaCliente(c) {
+    if (!confirm(`Começar um orçamento novo para ${c.nome}? O atual é salvo e sai da tela.`)) return;
+    const fechado = fecharAtual();
+    novoOrcamento();
+    mostrarTela("orcamento");
+    numerarNovo(fechado);
+    await escolherCliente(c);
+  }
+
+  Object.assign(window, {
+    mostrarTela, mostrarUsuario, abrirTelaInicial, atualizarPainel, avisoTela,
+    telaVisivel: () => telaAtual,
+  });
+})();
