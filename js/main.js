@@ -394,10 +394,15 @@ sim.addEventListener("submit", (e) => {
   const blocos = itens.map((s, i) => linhasItem(s, itens.length > 1 ? i + 1 : 0).join("\n"));
   const soma = itens.reduce((t, s) => t + (s.preco ? s.valor : 0), 0);
   // Dados opcionais do cliente
+  const dadosCliente = {
+    nome: sim.cliente_nome.value.trim(),
+    bairro: sim.cliente_bairro.value.trim(),
+    origem: sim.cliente_origem.value,
+  };
   const cliente = [
-    sim.cliente_nome.value.trim() && `*Nome:* ${sim.cliente_nome.value.trim()}`,
-    sim.cliente_bairro.value.trim() && `*Bairro:* ${sim.cliente_bairro.value.trim()}`,
-    sim.cliente_origem.value && `*Como conheceu:* ${sim.cliente_origem.value}`,
+    dadosCliente.nome && `*Nome:* ${dadosCliente.nome}`,
+    dadosCliente.bairro && `*Bairro:* ${dadosCliente.bairro}`,
+    dadosCliente.origem && `*Como conheceu:* ${dadosCliente.origem}`,
   ].filter(Boolean);
   const texto = [
     "Olá, Cortinas Nordeste! Montei meu pedido no site:",
@@ -407,6 +412,8 @@ sim.addEventListener("submit", (e) => {
     itens.length > 1 && soma ? `\n*Total estimado:* ${reais.format(soma)}${itens.some((s) => !s.preco) ? " + itens sob consulta" : ""}` : null,
     "",
     "Gostaria de receber o orçamento.",
+    "",
+    `Link do pedido (para a Cortinas Nordeste montar o orçamento): ${linkOrcamento(itens, dadosCliente)}`,
   ]
     .filter((linha) => linha !== null)
     .join("\n");
@@ -419,6 +426,28 @@ sim.addEventListener("submit", (e) => {
   renderLista();
   limparMedidas();
 });
+
+/* Link que abre o gerador de orçamento (orcamento.html) já preenchido com os itens.
+   Os dados vão dentro do próprio link (depois do #), nada fica salvo em servidor. */
+function linkOrcamento(itens, cliente = {}) {
+  const dados = itens.map((s, i) => ({
+    // Dados do cliente vão no 1º item
+    ...(i === 0 && cliente.nome ? { cn: cliente.nome } : {}),
+    ...(i === 0 && cliente.bairro ? { cb: cliente.bairro } : {}),
+    ...(i === 0 && cliente.origem ? { co: cliente.origem } : {}),
+    m: s.modelo,
+    a: s.ambiente || "",
+    l: s.largura,
+    h: s.altura,
+    q: s.qtd,
+    g: 0,
+    d: [s.acionamento, s.comando && `comando ${s.comando.toLowerCase()}`, s.instalacao, s.cor].filter(Boolean).join(", "),
+  }));
+  const json = JSON.stringify(dados);
+  const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(json)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${new URL("orcamento.html", location.href).href}#i=${b64}`;
+}
 
 renderLista();
 
