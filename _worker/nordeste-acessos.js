@@ -114,6 +114,25 @@ async function listarUsuarios(env, viewer) {
 // Cada orçamento: valor = dados completos (JSON); metadata = resumo para a lista
 // (dono, numero, tipo, cliente, bairro, total, status, arquivado, atualizado).
 // Assim a lista e o próximo número saem com UMA leitura (list), sem abrir cada um.
+/* Conta a pagar ou a receber do Financeiro: mesmos campos e limites do js/fin-dados.js (limparConta) */
+const RE_ID_CONTA = /^[A-Za-z0-9_-]{1,40}$/;
+const RE_DIA = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+function contaValida(c) {
+  if (!c || !RE_ID_CONTA.test(String(c.id || ""))) return null;
+  const tipo = c.tipo === "receber" ? "receber" : "pagar";
+  const valor = Math.round((Number(c.valor) || 0) * 100) / 100;
+  const venc = RE_DIA.test(c.venc || "") ? c.venc : "";
+  if (!(valor > 0 && valor < 1e9) || !venc) return null;
+  const pago = !!c.pago;
+  const texto = (v, n) => String(v || "").replace(/\s+/g, " ").trim().slice(0, n);
+  return {
+    id: c.id, tipo, descricao: texto(c.descricao, 80) || (tipo === "pagar" ? "Conta a pagar" : "Conta a receber"),
+    categoria: texto(c.categoria, 40), valor, venc, pago, pagoEm: pago && RE_DIA.test(c.pagoEm || "") ? c.pagoEm : pago ? venc : "",
+    forma: texto(c.forma, 30), obs: texto(c.obs, 200), origem: c.origem === "ofx" ? "ofx" : "",
+    ofxId: /^[a-z0-9]{1,20}$/.test(c.ofxId || "") ? c.ofxId : "", banco: texto(c.banco, 40),
+    criado: texto(c.criado, 30) || new Date().toISOString(), por: texto(c.por, 80),
+  };
+}
 const chaveOrc = (id) => `o:${id}`;
 const limitar = (v, n) => String(v || "").slice(0, n);
 
@@ -308,6 +327,27 @@ export default {
 
       // Daqui para baixo: só a administradora
       if (!quem.adm) return json({ erro: "Só o administrador pode fazer isso." }, 403);
+
+      /* ---------- Financeiro: contas a pagar e a receber (igual ao gerador da EDD) ----------
+         Uma lista só, na chave "fin:contas": { contas: [...], versao }. O gerador manda só o que mudou
+         ({ salvar: [conta...], apagar: [id...] }) e o servidor junta com o que já está guardado. */
+      if (rota === "/financeiro" && req.method === "GET") {
+        const atual = (await env.ACESSOS.get("fin:contas", "json")) || {};
+        return json({ ok: true, contas: Array.isArray(atual.contas) ? atual.contas : [], versao: atual.versao || 0 });
+      }
+      if (rota === "/financeiro" && req.method === "POST") {
+        const salvar = Array.isArray(corpo.salvar) ? corpo.salvar.map(contaValida).filter(Boolean) : [];
+        const apagar = Array.isArray(corpo.apagar) ? corpo.apagar.map(String).filter((id) => RE_ID_CONTA.test(id)) : [];
+        if (salvar.length > 500 || apagar.length > 500) return json({ erro: "Muitas contas de uma vez. Importe um período menor." }, 400);
+        const atual = (await env.ACESSOS.get("fin:contas", "json")) || {};
+        const mudou = new Set([...salvar.map((c) => c.id), ...apagar]);
+        const contas = (Array.isArray(atual.contas) ? atual.contas : []).filter((c) => !mudou.has(c.id))
+          .concat(salvar.map((c) => ({ ...c, por: c.por || quem.u })));
+        if (contas.length > 20000) return json({ erro: "Limite de contas atingido." }, 400);
+        const versao = (Number(atual.versao) || 0) + 1;
+        await env.ACESSOS.put("fin:contas", JSON.stringify({ contas, versao }));
+        return json({ ok: true, versao });
+      }
 
       /* Reorganiza a numeração dos ORÇAMENTOS salvos (arquivados também), por mês da data do documento
          e em ordem de data (ORC 12/26-001, 002...). Pedidos ficam com o número que já têm: tipo Pedido ou
